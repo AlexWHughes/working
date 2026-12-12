@@ -113,7 +113,7 @@ const groups: Group[] = [
   {
     id: "meet",
     title: "Meet",
-    lede: "Google Meet.",
+    lede: "Google Meet. The tools that make a meeting and act in a call are listed only with Let agents act in Meet.",
     tools: [
       [
         "meet_create_meeting",
@@ -123,6 +123,17 @@ const groups: Group[] = [
         "meet_upcoming",
         "Your calendar events in the next 7 days that have a Meet link, soonest first.",
       ],
+      [
+        "meet_call",
+        "The call you are in, on macOS: who is in it, who speaks, whose hand is up, and its chat.",
+      ],
+      ["meet_call_mute", "Turns your microphone off or on in that call."],
+      ["meet_call_camera", "Turns your camera on or off in that call."],
+      ["meet_call_hand", "Raises or lowers your hand in that call."],
+      ["meet_call_say", "Writes a message in that call's chat, as you."],
+      ["meet_call_admit", "Lets in someone who asks to join that call."],
+      ["meet_call_deny", "Refuses someone who asks to join that call."],
+      ["meet_call_leave", "Leaves that call."],
     ],
   },
 ];
