@@ -47,11 +47,10 @@ function Windows(): VNode {
         <h2>What Windows has</h2>
         <ul>
           <li>
-            Google Chat, Mail, Calendar, and Meet's meeting list, as on macOS. Emails render in WebView2.
+            Google Chat, Mail, Calendar, and Meet's meeting list, as on macOS. Emails render in
+            WebView2.
           </li>
-          <li>
-            No call window: Meet opens in your browser.
-          </li>
+          <li>No call window: Meet opens in your browser.</li>
           <li>Notifications for new messages, new mail, and event reminders.</li>
           <li>No unread count: Windows has none on a taskbar icon.</li>
         </ul>
