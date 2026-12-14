@@ -8,9 +8,7 @@ American English in code, commits, docs, comments, and PR text.
 
 ## Toolchain
 
-- **MSRV:** Rust **1.100.0** (`rust-version` in the workspace `Cargo.toml`)
-- Format: `rustfmt.toml` (width 120, 2-space indent, edition 2024)
-- Clippy: workspace deny bar (`-D warnings` in the quality gate)
+The MSRV, format, and Clippy settings are in [docs/rust-quality.md](docs/rust-quality.md#toolchain-and-configuration).
 
 ## Quality gate
 
@@ -24,7 +22,11 @@ That runs format check, clippy, tests, and supply-chain gates. The contract is [
 
 Mid-change, `just task <package>` or `just t '<nextest filter>'` covers one crate or a test filter. Completion still needs `just check`.
 
-Working builds for macOS, Linux, and Windows; build prerequisites per system are in [docs/platforms.md](docs/platforms.md#build-prerequisites). The gate builds for the machine it runs on, so a change to code behind `#[cfg(target_os = "...")]` also needs clippy and tests on that system. On Windows, run them through cargo (`cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`), and run the app with `cargo run --release -p working`.
+Working builds for macOS, Linux, and Windows:
+
+- Build prerequisites per system are in [docs/platforms.md](docs/platforms.md#build-prerequisites).
+- The gate builds for the machine it runs on, so a change to code behind `#[cfg(target_os = "...")]` also needs clippy and tests on that system. The commands per system, Windows included, are in [docs/rust-quality.md](docs/rust-quality.md#quality-gate).
+- On Windows, run the app with `cargo run --release -p working`.
 
 ## Conventions
 

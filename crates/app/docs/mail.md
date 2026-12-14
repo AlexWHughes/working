@@ -1,0 +1,102 @@
+# Mail view (Gmail)
+
+## Files
+
+| File | Holds |
+|---|---|
+| `mail.rs` | toolbar, list, reading pane, keys |
+| `mail_logic.rs` | names, sizes, the split, selection steps, reply recipients, selection after archive, new email addresses |
+| `mail_write.rs`, `mail_compose.rs` | reply box, new email form, writes |
+| `mail_lists.rs` | per-mailbox list state |
+| `mail_body.rs` | per-email webview; `impl MailView` with `set_covered`, `apply_cover` |
+| `mail_page.rs` | the HTML page served to the webview |
+| `mail_labels.rs` | label browser |
+
+## Commands and state
+
+- Talks to the core only through `LoadMail`, `OpenMail`, `StopMail`, and the writes `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`. Answers live in `Store::mail`.
+- The core applies a write to the lists and the open thread at once and answers `MailWritten`, so the view keeps no write state except reply drafts and one unsent new email.
+- The store matches each `MailWritten` to the oldest write sent (the core runs them one at a time, in order) as `MailSent::Reply` or `MailSent::Compose`.
+
+## Layout and keys
+
+- Reading pane sits beside the list when `root::panel_width` leaves room (`mail_logic::splits`), else in its place. New email uses that same place.
+- Keys bound in `keys.rs` under the "Mail" context: arrows, Enter, Escape.
+- Search field is the window top bar's while Mail is on screen (`MailView::search_field`, drawn by `RootView::search_bar` under a "Mail" key context so `keys::MAIL_LABELS` works from it; Find… focuses it).
+  - Its "Input" context keeps those keys while it has the keyboard.
+  - Its Escape reaches `RootView::on_escape`, which asks `MailView::dismiss`.
+- Every other view shows chat search there; each field keeps its own text. Escape in Mail leaves chat search's text and scope alone.
+- Picking a mailbox, a label, or a search closes the open thread.
+- A file opens through `viewer::open_attachment` (`mail_logic::attachment`), so the viewer reads it through the core.
+- The signed-in user's address reads "You" in the list (`mail_logic::senders_line`) and as their name in a card.
+
+## Feature on / off
+
+- On: `Store::start_mail` asks for the inbox once the connection is up; the core then watches it for the unread count and new mail.
+- Off: `Store::stop_mail` sends `StopMail`, clears `Store::mail`, leaves the view; answers still on the way are dropped.
+- The button carries the unread inbox count in every layout and dispatches `OpenMail` (`Cmd+4`).
+
+## Writes
+
+- A thread's emails reaching the screen with the window in front mark it read (`Event::MailMessages` in `Store::apply`), as an opened conversation does.
+
+| Action | Where | Effect |
+|---|---|---|
+| Mark as unread | reading pane head, selected row | back to the list |
+| Archive (Inbox only) | reading pane head, selected row | closes the pane, selects the next thread (`mail_logic::after_removal`) without opening it (opening marks read; Enter opens); Undo bar under the list for 8 s or until the next action |
+| Move to Trash | reading pane head only | moves the open thread to Trash, opens the next (previous at the end), which marks it read; pane closes only when the list is empty |
+| Escape | pane | closes the pane without moving the thread; the narrow pane also has a back arrow |
+| Reply / Reply all | box under the last email | Reply all only when `mail_logic::adds_people`; addressed by `gchat_core::reply_recipients` |
+| New email | `c`, toolbar | To and Cc chips (`mail_logic::take_addresses`, `address_ok`, `rank_addresses`), subject, body |
+
+- Send (`secondary-enter`) is off without a recipient, with an invalid one, with subject and body both empty, or while a send is going.
+- Form or box closes on `MailWritten(Ok)` (`Store::take_sent`); on `Err` it keeps its text and shows the error.
+- One unsent new email is kept while the app runs when the form is left. Reply drafts stay per thread in the view while the app runs.
+- Rewrite on a reply or new email body uses `rewrite::Kind::Mail` and the same button as Chat.
+- One-letter keys `c u e r a` are the view's own key handler, live only while the view itself has the keyboard: a Mail-context binding would also fire inside its text fields.
+
+## Lists
+
+- Each mailbox's list moves between asked (`loading`), answered (`loaded`), and failed (its own `failed`, shown in its place with Retry).
+- A `MailThreads` is stored whatever else is pending. A `MailFailed` fails only the lists on their way; otherwise it is a thread's, shown in the reading pane.
+- `MailView::sync` asks again for the mailbox on screen whenever it has nothing, nothing on the way, and no failure (`MailLists::needs_asking`).
+- `mail_lists.rs` tests replay the core's answers in the orders they come.
+- `Store::apply` traces each mail event at debug level with kind, mailbox kind, and counts, never text.
+
+## Email webview
+
+- An email shown whole renders its HTML in its own webview (`mail_body.rs`, built only through `webview::build`), serving `mail_page::page` under the `mailbody` protocol.
+- Page:
+  - Content-Security-Policy runs nothing of the email's (no scripts, frames, forms); only inline styles and images pass.
+  - Theme background, text, and link colors by default.
+  - Remote images rewritten to `/image?u=…`, fetched by the app through `Core::fetch`.
+- Links leave for the browser (navigation and new-window handlers; `webview::is_under` matches the page's own address per OS).
+- `mail_page::SCRIPT` reports the email's height (the card sizes to it), the wheel (the reading pane scrolls), and Escape. An email wider than its card is scaled down to it, and the reported height is the scaled one.
+- Webviews are native views over GPUI's: `RootView::covers_panel` hides them while a window overlay is open (`MailView::set_covered`).
+- Dropped when their email goes back to one line, another thread opens, the theme changes, or Mail leaves the screen.
+
+## Background switch
+
+- An email card with HTML carries a background switch (`Contrast` icon in its head, accent while on). Reason: emails set their own text colors expecting white, so some are unreadable on a dark theme.
+- A click toggles `Settings::mail_other_background`, which applies to every email.
+- While on, `MailView::sync_bodies` builds every page with `mail_page::Colors::other` of the current theme (light page under a dark theme and vice versa), and `mail_body::other_background` frames each page in that color.
+- Colors other than the ones pages were made with rebuild them all, so a click or a theme change re-renders every email shown.
+- `MailView` observes `Settings` to redraw.
+
+## Notifications
+
+- `Event::MailIncoming` posts through `notify::post` with key `mail/<thread id>` (title: sender; subtitle: subject; body: snippet).
+- Not posted when `Settings::mail_notify` is off, `status::quiet` holds, or the window is in front on Mail.
+- A click reaches `Store::open_key`, which opens Mail on that thread; it is marked read once its emails show.
+
+## Label browser (`mail_labels.rs`)
+
+- A control beside the mailbox switcher, hidden while `MailData::labels` is empty. It shows the current label's own name; tooltip has the whole path and the key.
+- `keys::MAIL_LABELS` (`secondary-l`, Mail context) opens and closes it.
+- Popover opens from the control's bottom left corner, deferred and anchored inside the control so it follows it in every layout and width, moved to stay inside the window. The backdrop that closes it on a press outside is the Mail view's.
+- Contents: a filter field, then `mail_logic::label_rows` (tree A to Z with foldable parents, or `Fuzzy` matches by whole path). Each row: color (`theme::data_color`), name bold plus `ui::count_badge` while it has unread threads.
+- Arrows move the pick (`mail_logic::step`) from the filter field. The Mail context binds them to `SelectNextThread` / `SelectPreviousThread`, which beat any panel key handler, so `MailView::select_step` moves the pick while the popover is open.
+- Enter or a click picks; Escape or a press outside closes.
+- Picking goes through `MailView::pick_mailbox` with `Mailbox::Label(id)`: the search text goes and the open thread closes.
+- While open, email webviews hide: `MailView::apply_cover` at once, and `RootView::covers_panel` counts it too (the root observes the Mail view for that).
+- Labels come from `Event::MailLabels` and go with the rest of `Store::mail` on `StopMail` and sign-out.

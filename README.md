@@ -16,7 +16,11 @@
 
 ---
 
-Google Chat, Gmail, and Calendar live in browser tabs or wrapped web pages: slow to open, easy to lose, and blind to the rest of your desktop. Working is a native app written in Rust that puts them and Meet in one window, for the Google account you sign in with. It opens from a local cache before the network answers, keeps chats up through Google's realtime stream, and behaves like an app of your system: an unread badge, system notifications, keyboard first, light and dark.
+Working is a native Rust app that puts Google Chat, Gmail, Calendar, and Meet in one window, for the Google account you sign in with. No browser tabs, no wrapped web pages.
+
+- **Opens instantly.** A local cache paints the last state before the network answers.
+- **Stays live.** Chats update through Google's realtime stream.
+- **Behaves like a desktop app.** Unread badge, system notifications, keyboard first, light and dark.
 
 Working is an independent project. It is not affiliated with or endorsed by Google.
 
@@ -58,34 +62,50 @@ Pick the layout that fits how you work, switch any time in Settings, and keep Ca
 - **Fast.** A disk cache paints the last state on launch, and `Cmd+K` jumps to any conversation.
 - **Full conversations.** Formatted text, threads, quotes, edits, reactions, cards, attachments, and read receipts.
 - **Format as you write.** Bold, italic, strikethrough, lists, and code, from a bar or from the keyboard.
-- **Gmail in the same window.** `Cmd+4` opens Mail: mailboxes, labels, Gmail search, new emails, replies, and archive. See [Mail](#mail).
+- **Gmail in the same window.** `Cmd+4` opens [Mail](#mail).
 - **Calendar and Meet in the same window.** `Cmd+2` opens Google Calendar, `Cmd+3` opens Google Meet. The event editor makes new events and changes existing ones.
 - **Calls in their own window.** On macOS: voices through the system's own voice processing, cameras, screen sharing both ways, and the call's chat. On Linux and Windows, meetings open in your browser.
 - **Media viewer.** Images, video, audio, PDF, and text files open inside the app, files kept in Google Drive included.
 - **Notifications and presence.** System notifications for messages, new mail, and event reminders, an unread badge, do-not-disturb schedules, and a custom status.
-- **Rewrite a draft.** `Cmd+Shift+R` rewrites your message through the Claude Code or Codex CLI you already have.
+- **Rewrite a draft.** `Cmd+Shift+R` rewrites your message through the Claude Code, Codex, or Pi CLI you already have.
 - **28 themes and your own fonts.** One theme for light, one for dark.
 - **MCP server.** Optional and local, with a switch for each group of tools: see [MCP server](#mcp-server).
 - **Updates itself.**
 
 Shortcuts are written the macOS way; on Linux and Windows, Ctrl takes the place of Cmd.
 
+### Turning features off
+
+Settings opens on Features, with a switch each for Calendar, Meet, and Mail. A feature that is off is gone everywhere:
+
+- its view, buttons, and number key
+- its notifications, and for Mail its count in the Dock
+- its MCP tools, whatever their own switch says
+
+With Mail off, Working does not read Gmail. With Meet off, meeting links open in the browser.
+
+Under Layout, **View buttons** shows or hides the Mentions and Starred buttons.
+
 ## Mail
 
-Mail is Gmail, through the session you signed in with: there is no second sign-in, and no Gmail API key or OAuth app to set up.
+Mail is Gmail through the session you signed in with. There is no second sign-in, and no Gmail API key or OAuth app to set up.
 
-- **Mailboxes and labels.** Inbox, Starred, Sent, and All mail. The Labels control beside them, or `Cmd+L`, opens your own labels as a tree with their colors and unread counts, under a field that filters them by name.
-- **Search.** The search field takes the same queries as Gmail's search box.
-- **Reading.** The reading pane sits beside the list when the window is wide enough, and in its place when it is not. Each email renders its HTML in the system web view, in the theme's colors where it sets none; its scripts, frames, and forms never run, and links open in your browser. A switch on an email shows every HTML email on the other background (light under a dark theme, dark under a light one), and Working remembers it. Attachments open in the media viewer.
-- **Writing.** `c` or the New email button opens a form with To and Cc as chips, suggested from the people directory, a subject, and a body. Reply and Reply all open a box under the last email. `Cmd+Enter` sends. New emails and replies carry the signature set in Gmail, shown under the body with a button to leave it out, and `Cmd+Shift+R` rewrites the body as it does a chat message.
-- **Changes.** Archive from the Inbox with an Undo bar, and Mark as unread. A thread you open is marked read.
-- **New mail.** The inbox's first page shows from disk before Gmail answers. Working checks the inbox every minute, posts a notification for each unread email that arrives, and adds unread inbox threads to the unread badge.
+- **Mailboxes.** Inbox, Starred, Sent, and All mail.
+- **Labels.** The Labels control, or `Cmd+L`, opens your own labels as a tree with their colors and unread counts, filtered as you type.
+- **Search.** Takes the same queries as Gmail's search box.
+- **Reading pane.** Beside the list when the window is wide enough, in its place when it is not.
+- **Emails as sent.** HTML renders in the system web view, in the theme's colors where the email sets none. Scripts, frames, and forms never run; links open in your browser.
+- **Light or dark emails.** A switch on an email shows every HTML email on the other background (light under a dark theme, dark under a light one). Working remembers it.
+- **Attachments.** Open in the media viewer.
+- **Writing.** `c` or **New email** opens a form with To and Cc as chips, suggested from the people directory. **Reply** and **Reply all** open a box under the last email. `Cmd+Enter` sends.
+- **Signature.** Your Gmail signature goes under the body, with a button to leave it out.
+- **Rewrite.** `Cmd+Shift+R` rewrites the body, as it does a chat message.
+- **Archive and unread.** Archive from the Inbox with an Undo bar, and Mark as unread. Opening a thread marks it read.
+- **New mail.** The inbox's first page shows from disk before Gmail answers. Working checks the inbox every minute, notifies for each unread email that arrives, and counts unread inbox threads in the badge.
 
-The Mail view does not forward, star, label, or delete; an agent you allow can forward, star, and label through the [mail tools](#mcp-server). `just run-readonly` refuses every change. What differs on each system is in [docs/platforms.md](docs/platforms.md#mail).
+The Mail view does not forward, star, label, or delete. An agent you allow can forward, star, and label through the [mail tools](#mcp-server). `just run-readonly` refuses every change.
 
-## Features
-
-Settings opens on Features, with one switch each for Calendar, Meet, and Mail. A feature that is off is gone everywhere: its view, its buttons and number key, its notifications (for Mail also its count in the Dock), and its MCP tools, whatever their own switch says. While Mail is off, Working does not read Gmail. While Meet is off, meeting links open in the browser. Under Layout, View buttons shows or hides the Mentions and Starred buttons.
+What differs on each system: [docs/platforms.md](docs/platforms.md#mail).
 
 ## Install
 
@@ -104,18 +124,41 @@ Requirements, known limits, shortcuts, and file locations for each system are in
 
 ## MCP server
 
-Working serves one MCP server, named `working`, by default at `http://127.0.0.1:3021/mcp`, for this computer only. In Settings, under Agents, the Address row's Change button sets its address and port; another address, such as `0.0.0.0`, shares it with your network, and the token and the refusal of requests from web pages still apply. Agents also has a switch for each group of tools, and each is off until you turn it on; the server lists and runs only the tools of the groups that are on, and with every group off it does not listen. The Calendar, Meet, and Mail tools also need their feature on in [Features](#features). The server takes the token in the `mcp-token` file beside the settings, as a bearer header or as one more path segment (`/mcp/<token>`). Settings copies its link and token, and **Add to an agent** copies the setup for Claude Code, Codex, Grok, Pi, omp, Hermes, OpenClaw, or Antigravity, for every project.
+Working serves one MCP server, named `working`, so agents on your computer can work with your Chat, Gmail, Calendar, and Meet. Every tool and what it does is on the [MCP server page](https://felipefdl.github.io/working/mcp/).
 
-| Tool group | Tools |
-|---|---|
-| Chat | `inbox`, `recent_activity`, `find_conversations`, `read_conversation`, `search_messages`; `send_message` only with **Let agents send messages** |
-| Mail | `mail_inbox`, `mail_search`, `mail_read_thread`, `mail_html`, `mail_eml`, `mail_labels`, `mail_attachment`; with **Let agents send and change mail**, also `mail_send`, `mail_reply`, `mail_forward`, `mail_draft`, `mail_send_draft`, `mail_discard_draft`, `mail_archive`, `mail_mark`, `mail_star`, `mail_label` |
-| Calendar | `calendar_list`, `calendar_events`, `calendar_get_event`; with **Let agents change events**, also `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`, `calendar_respond` |
-| Meet | `meet_upcoming`, and `meet_call` for the call you are in on macOS; with **Let agents act in Meet**, also `meet_create_meeting`, and in that call `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_leave` |
+### Set it up
 
-What an agent sends is real: a chat message or an email reaches its recipients at once, as you. `mail_send` takes `to`, `cc`, and `bcc`. `mail_reply` answers the thread's newest email from someone else, or the one its `message` names (an id `mail_read_thread` shows), and addresses it the way Gmail's Reply and Reply all do; the agent does not pick the recipients. `mail_forward` sends an email on as a new email on a thread of its own, with `Fwd:` before the subject, the email quoted under what the agent writes, and the email's attached files and the pictures inside it. `mail_send`, `mail_reply`, `mail_forward`, and `mail_draft` send files from your computer in `attachments`, by absolute path, 25 MB together at most, and a picture the agent puts in the email by its absolute path on your computer goes inside the email. `mail_draft` saves a new email or a reply in your Gmail Drafts without sending it, for you to look over, and with `draft` replaces a draft it saved; `mail_send_draft` sends a draft exactly as saved and `mail_discard_draft` discards it, until Working restarts, and after that you send or discard it in Gmail's Drafts. `mail_star` and `mail_label` star threads and put on or take off your own labels; making a label is left to Gmail. `mail_attachment` saves an email's file in Working's own folder, which Working empties when it starts, and refuses files over 25 MB. Reading leaves chats and mail unread. Under `just run-readonly` every tool that sends or changes something refuses.
+1. Open Settings, then **Agents**.
+2. Turn on the tool groups you want. Each one is off until you turn it on.
+3. Choose **Add to an agent** and copy the setup for Claude Code, Codex, Grok, Pi, omp, Hermes, OpenClaw, or Antigravity. It works for every project.
 
-`mail_read_thread` gives emails as plain text. `mail_html` saves them as HTML pages in the same folder `mail_attachment` uses, one page an email, as the email looks in Gmail under who wrote it, to whom, and when, so an agent can open one in a browser or print it to a PDF. The pictures inside an email that need your Gmail session are embedded in its page, up to 25 MB an email; pictures from the web stay as addresses. `mail_eml` saves them there as `.eml` files, each the email exactly as it was sent, with every header, part, and attached file, for archiving it or opening it in another mail program; it refuses one over 25 MB, and a draft has none.
+### Address and token
+
+- **Address.** `http://127.0.0.1:3021/mcp` by default, for this computer only. The Address row's **Change** button sets the address and port; an address such as `0.0.0.0` shares it with your network.
+- **Token.** Every request carries the token from the `mcp-token` file beside the settings, as a bearer header or as one more path segment (`/mcp/<token>`). Settings copies the link and the token.
+- **Web pages.** Requests from web pages are refused, on any address.
+- **Off groups.** The server lists and runs only the tools of groups that are on. With every group off, it does not listen.
+- **Off features.** Calendar, Meet, and Mail tools also need their feature on: see [Turning features off](#turning-features-off).
+
+### Tools
+
+| Tool group | Read | With the write switch on |
+|---|---|---|
+| Chat | `inbox`, `recent_activity`, `find_conversations`, `read_conversation`, `search_messages` | **Let agents send messages:** `send_message` |
+| Mail | `mail_inbox`, `mail_search`, `mail_read_thread`, `mail_html`, `mail_eml`, `mail_labels`, `mail_attachment` | **Let agents send and change mail:** `mail_send`, `mail_reply`, `mail_forward`, `mail_draft`, `mail_send_draft`, `mail_discard_draft`, `mail_archive`, `mail_mark`, `mail_star`, `mail_label` |
+| Calendar | `calendar_list`, `calendar_events`, `calendar_get_event` | **Let agents change events:** `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`, `calendar_respond` |
+| Meet | `meet_upcoming`; `meet_call` for the call you are in on macOS | **Let agents act in Meet:** `meet_create_meeting`; in that call, `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_leave` |
+
+### What to know before you allow writes
+
+- **Writes are real.** A chat message or an email reaches its recipients at once, as you.
+- **Reading changes nothing.** Chats and mail stay unread.
+- **Replies go where Gmail's would.** `mail_reply` addresses an email the way Reply and Reply all do; the agent does not pick the recipients.
+- **Drafts wait for you.** `mail_draft` saves to your Gmail Drafts. `mail_send_draft` and `mail_discard_draft` act on it until Working restarts; after that, send or discard it in Gmail.
+- **Labels must exist.** `mail_label` puts on and takes off labels you already have; create new ones in Gmail.
+- **Attachments.** Files go by absolute path on your computer, 25 MB together at most.
+- **Saved files.** `mail_attachment`, `mail_html`, and `mail_eml` save into Working's own folder, which Working empties when it starts. `mail_attachment` and `mail_eml` refuse files over 25 MB.
+- **Read-only runs.** Under `just run-readonly`, every tool that sends or changes something refuses.
 
 ## Build from source
 

@@ -2,7 +2,11 @@
 
 The composer's Rewrite runs a coding CLI that is already installed on the computer (`crates/app/src/rewrite.rs`). The CLI does one job: it reads the draft, applies the system prompt, and returns text. Anything else it loads costs time, can derail the answer, and puts the user's private setup into a chat message.
 
-With Conversation context on (Settings, Rewrite; on by default), the CLI also reads the latest messages of the conversation the draft goes into, six at most and each cut to 1,000 characters: the Chat conversation or thread, or the email thread a reply answers. A new email has none. They go on stdin inside `<conversation>` tags, before the draft, and the prompt asks for the rewrite in that conversation's language. The user's instructions come after that in the prompt, so a language they name, or one the draft asks for (the default instructions' `|<language>` suffix), wins.
+With Conversation context on (Settings, Rewrite; on by default), the CLI also reads the latest messages of the conversation the draft goes into:
+
+- Which messages: six at most, each cut to 1,000 characters, from the Chat conversation or thread, or the email thread a reply answers. A new email has none.
+- How they are sent: on stdin inside `<conversation>` tags, before the draft.
+- Language: the prompt asks for the rewrite in that conversation's language. The user's instructions come after that in the prompt, so a language they name, or one the draft asks for (the default instructions' `|<language>` suffix), wins.
 
 A draft that is blank or only links (`http://` or `https://` words) never reaches the CLI: the button does nothing and Always rewrite sends it as it is. With Always rewrite on, a draft that starts with `!` is sent as written, without the `!` and without a rewrite, for text pasted from elsewhere; `!!` sends a message that starts with `!`.
 
@@ -35,7 +39,7 @@ Settings keeps a model and an effort for each tool (`Settings::rewrite_choices`)
 | Tool | Models offered | Model flag | Effort flag |
 | --- | --- | --- | --- |
 | Claude Code | The aliases `fable`, `opus`, `sonnet`, `haiku`, each the latest model of its family. Claude Code has no command that lists models. | `--model` | `--effort` (`low` to `max`) |
-| Codex | `codex debug models`, a JSON catalog: the entries whose `visibility` is `list`. | `-m` | `-c model_reasoning_effort="…"`, the levels the catalog gives for the model |
+| Codex | `codex debug models`, a JSON catalog: the entries whose `visibility` is `list`. | `-m` | `-c model_reasoning_effort="<level>"`, the levels the catalog gives for the model |
 | Pi | `pi --no-extensions --list-models`, a text table. Listed without extensions because a rewrite runs without them: a model an extension adds is not found. | `--model provider/id` | `--thinking` (`off` to `max`), for models the table marks as thinking |
 
 Claude Code replaces a model the account's organization restricts with the account's default and still exits 0, with a warning on stderr, so such a choice rewrites with another model rather than failing. In a headless run it never asks before billing a Fable request to usage credits.

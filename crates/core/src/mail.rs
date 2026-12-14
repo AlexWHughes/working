@@ -9,7 +9,7 @@
 //! images an email sends are uploaded first (`/_/upload`).
 //!
 //! Every index into an answer or a change is a named path below, so a change of Gmail's shapes is fixed in one place.
-//! The field map is in `AGENTS.md`.
+//! The field map is in `crates/core/docs/gmail-protocol.md`.
 #![allow(
   clippy::expect_used,
   clippy::significant_drop_tightening,

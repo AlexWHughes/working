@@ -15,7 +15,7 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.26.0 - 2026-12-10
 
-- **Working reaches Google the way your browser does.** Chat, Mail, and Calendar now connect as the same browser the app's own sign-in and Meet windows are: Safari on macOS and Linux, Edge on Windows. Before, they connected as a different browser than those windows. You stay signed in.
+- **Working reaches Google the way your browser does.** Chat, Mail, and Calendar now connect as the same browser as the app's own sign-in and Meet windows: Safari on macOS and Linux, Edge on Windows. You stay signed in.
 - When Gmail or Calendar cannot open, Working now says so for that one, and keeps you signed in to the rest.
 
 ## 0.25.0 - 2026-12-09
@@ -34,7 +34,9 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.24.0 - 2026-12-09
 
-- **Agents can do what you do in the app.** With sending allowed, an agent connected to Working can now edit and delete your messages, react, star, forward, quote in a reply, press card buttons, mark a conversation read or unread, and start a Meet in a conversation. It can pin, mute, hide, block, leave, and move conversations, manage sidebar sections, start chats and spaces, add and remove members, change roles and space details, and set your presence, status, and Do Not Disturb.
+- **Agents can do what you do in the app.** With sending allowed, an agent connected to Working can now edit and delete your messages, react, star, forward, quote in a reply, press card buttons, mark a conversation read or unread, and start a Meet in a conversation.
+- With sending allowed, an agent can also pin, mute, hide, block, leave, and move conversations, manage sidebar sections, start chats and spaces, add and remove members, and change roles and space details.
+- With sending allowed, an agent can also set your presence, status, and Do Not Disturb.
 - **More for agents in Mail and Calendar.** An agent allowed to change mail can move threads to the Trash. One allowed to change the calendar can set everything the event editor has: out of office and focus time, repeating, busy or free, visibility, color, and the notification.
 - A code block followed by more text is now sent the way Google Chat itself sends it.
 - On macOS, Copy, Cut, Paste, and Select All now work inside an email.
@@ -100,7 +102,10 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.14.0 - 2026-11-25
 
-- **Keys for the call's buttons.** In a call on macOS and Windows, every button of the bar has a key: Cmd+D for the microphone, Cmd+E for the camera, Ctrl+Cmd+H to raise your hand, Ctrl+Cmd+C for the chat, Cmd+Shift+S to share your screen, and Cmd+Shift+H to leave. On Windows, Ctrl takes the place of Cmd, and the hand and the chat are Ctrl+Alt+H and Ctrl+Alt+C. Hold the pointer over a button to see its name and its key beside the bar. Meet's own shortcuts are off while Working draws the buttons, and work as before in WebUI.
+- **Keys for the call's buttons.** In a call on macOS and Windows, every button of the bar has a key. Hold the pointer over a button to see its name and its key beside the bar.
+- On macOS, Cmd+D is the microphone, Cmd+E the camera, Ctrl+Cmd+H raises your hand, Ctrl+Cmd+C opens the chat, Cmd+Shift+S shares your screen, and Cmd+Shift+H leaves.
+- On Windows, Ctrl takes the place of Cmd, and the hand and the chat are Ctrl+Alt+H and Ctrl+Alt+C.
+- Meet's own shortcuts are off while Working draws the buttons, and work as before when the call shows Google's interface.
 - **Get the main window back during a call.** On macOS, a call window shows an Open Working button while the main window is closed, and Working in the Window menu (Cmd+0) opens it too.
 - On macOS, a shortcut such as Cmd+Shift+L no longer opens a second main window, which left menus and pictures in the first one not responding.
 - On macOS, a shortcut pressed in the call window now does its work in the main window: Cmd+K opens the quick switcher there, for example. Before, it only brought the window forward.
@@ -149,7 +154,9 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.7.0 - 2026-11-23
 
-- **One server for agents.** Agents connect to one server, named working, at /mcp, in place of one server for each of Chat, Mail, Calendar, and Meet. The Chat, Mail, Calendar, and Meet switches in Settings pick the tools it offers, so you set an agent up once and it follows the switches. The server's address and port (127.0.0.1:3021 until you change them) are set in a dialog in Settings. The older addresses, one for each product, are gone: set up again any agent that used them.
+- **One server for agents.** Agents connect to one server, named working, at /mcp, in place of one server for each of Chat, Mail, Calendar, and Meet. The Chat, Mail, Calendar, and Meet switches in Settings pick the tools it offers, so you set an agent up once and it follows the switches.
+- The server's address and port (127.0.0.1:3021 until you change them) are set in a dialog in Settings.
+- The older addresses, one for each product, are gone: set up again any agent that used them.
 - **Add to an agent.** Settings copies the setup command for Claude Code, Codex, Grok, Pi, omp, Hermes, OpenClaw, or Antigravity.
 
 ## 0.6.0 - 2026-11-23
@@ -187,7 +194,9 @@ What changed in each release of Working, newest first, written for the people wh
 - **Muted conversations.** A muted conversation shows a mark and counts as unread only once it mentions you, as in Google Chat on the web. It is listed last in its section of the Google Chat sidebar and last of its kind in the IRC list.
 - **A New line where the unread messages start.** A conversation you open unread shows a New line above the first message you have not read and opens scrolled to it. The line says when what follows mentions you, and it stays in place until you write. A thread's panel has its own.
 - **Counts for new replies and new messages.** A thread's footer says how many of its replies are new (3 replies, 2 new). A message that arrives while you are scrolled up shows a pill over the list with the count: click it, or scroll to the end, to clear it.
-- **Changes to the lists.** In the Google Chat layout, the sidebar scrolls to the open conversation, keeps unread and open conversations in sight past Show all, and counts unread on its section headers. In the IRC layout, Mentions, Starred, Calendar, Meet, and Mail are the first rows of the list. In the Rail layout, the first tab is All, and Mentions and Starred take a number key from their tabs.
+- **Changes to the lists.** In the Google Chat layout, the sidebar scrolls to the open conversation, keeps unread and open conversations in sight past Show all, and counts unread on its section headers.
+- In the IRC layout, Mentions, Starred, Calendar, Meet, and Mail are the first rows of the list.
+- In the Rail layout, the first tab is All, and Mentions and Starred take a number key from their tabs.
 - **More Mail tools for agents.** An agent you allow can save a new email or a reply in Gmail's Drafts and send it later, forward an email, add Bcc, star threads, change your labels, read attachments, and page through older threads. A change to a thread Gmail does not have is refused, not reported as done.
 - A number key that opens Home, Mentions, Starred, Calendar, Meet, or Mail scrolls the list to that view's row, also when the view is already open.
 - List columns under 300 pixels wide stay readable: the Messages and Rail headers fit on one line, and rows put the name beside the time and the preview beside the marks.
@@ -199,7 +208,9 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.2.0 - 2026-11-19
 
-- **Mail.** Gmail in the same window, with the sign-in you already have. It has Inbox, Starred, Sent, All mail, your labels, and Gmail's search, shows HTML emails as they were sent, writes replies and new emails with the signature set in Gmail, archives with Undo, and marks threads read or unread. Rewrite works on a reply or a new email. A switch on an email shows every HTML email on the other background, light or dark. New mail posts a notification and adds to the unread count.
+- **Mail.** Gmail in the same window, with the sign-in you already have. It has Inbox, Starred, Sent, All mail, your labels, and Gmail's search, and shows HTML emails as they were sent. A switch on an email shows every HTML email on the other background, light or dark.
+- Mail writes replies and new emails with the signature set in Gmail, and Rewrite works on a reply or a new email.
+- Mail archives with Undo and marks threads read or unread. New mail posts a notification and adds to the unread count.
 - **Event reminders.** A notification arrives when an event's reminder time comes, as Google Calendar sets it.
 - **Features in Settings.** Calendar, Meet, and Mail each have a switch that turns the whole feature off: its view, buttons, notifications, and agent tools. While Mail is off, the app does not read Gmail.
 - **A server for each product's agent tools.** Agents connect to a separate server for each of Chat, Mail, Calendar, and Meet, each with its own switch in Settings, under Agents. Sending chat messages, changing events, and sending or changing mail each sit behind one more switch. The single /mcp address is gone: turn a server on and point the agent at that server's address.
@@ -217,7 +228,8 @@ What changed in each release of Working, newest first, written for the people wh
 
 ## 0.1.8 - 2026-11-16
 
-- **Less work while you type.** The app redraws only what changed, so typing and moving the pointer over messages no longer rebuild the message list. It starts with less work, holds fewer decoded pictures in memory, and keeps its picture cache on disk to 512 MiB.
+- **Less work while you type.** The app redraws only what changed, so typing and moving the pointer over messages no longer rebuild the message list.
+- The app starts with less work, holds fewer decoded pictures in memory, and keeps its picture cache on disk to 512 MiB.
 - The Meet call window opens on the display of the window you are using.
 
 ## 0.1.7 - 2026-11-16

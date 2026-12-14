@@ -26,7 +26,11 @@ The first time the AppImage runs, a card in the window asks to add Working to yo
 - **No thanks** writes nothing, and the app does not ask again.
 - **Settings › Appearance › Show in apps menu** changes the answer: off removes those two files, and only those, and the dock goes back to a generic icon and the name `working`.
 
-Working neither asks nor writes under the AppImage opt-outs (a running `appimaged`, a `no_desktopintegration` file in `$XDG_DATA_HOME/appimagekit`, `/usr/share/appimagekit`, or `/etc/appimagekit`, or a non-empty `DESKTOPINTEGRATION` variable), or when a desktop entry for the AppImage that it did not write is already there, such as one from AppImageLauncher or Gear Lever.
+Working neither asks nor writes when a desktop entry for the AppImage that it did not write is already there, such as one from AppImageLauncher or Gear Lever, or under any of the AppImage opt-outs:
+
+- a running `appimaged`
+- a `no_desktopintegration` file in `$XDG_DATA_HOME/appimagekit`, `/usr/share/appimagekit`, or `/etc/appimagekit`
+- a non-empty `DESKTOPINTEGRATION` variable
 
 ### Meet
 
@@ -34,7 +38,11 @@ Meet opens in your default browser: joining from a meeting card, the Meet view, 
 
 ### Notifications
 
-Notifications for messages, new mail, and event reminders go to the desktop's notification server over D-Bus. The freedesktop specification groups nothing, so they are not grouped by conversation. The unread count goes out as the launcher entry signal on `working.desktop`, which KDE Plasma's task manager, Ubuntu Dock, Dash to Dock, and Plank show on Working's launcher; it needs the apps menu entry above, and other desktops show no count.
+Notifications for messages, new mail, and event reminders go to the desktop's notification server over D-Bus.
+
+The freedesktop specification groups nothing, so notifications are not grouped by conversation.
+
+The unread count goes out as the launcher entry signal on `working.desktop`, which KDE Plasma's task manager, Ubuntu Dock, Dash to Dock, and Plank show on Working's launcher. It needs the apps menu entry above; other desktops show no count.
 
 ### Emoji
 
@@ -43,7 +51,7 @@ Working draws emoji with its own copy of Google's Noto Color Emoji on every dist
 ### Known limits
 
 - In the composer, an emoji the interface font also has, such as `❤️`, shows as that font's black glyph; the sent message shows it in color.
-- In the media viewer, a video can stay black while its sound plays. This was seen in a Fedora 44 virtual machine whose GStreamer had the needed demuxers and decoders (Matroska, VP8, VP9, AV1, H.264), so missing codec packages are not the cause there. The cause is still open: the most likely one is that VM's VA-API video decoder, which isn't confirmed. Audio, PDF, and text files open normally.
+- In the media viewer, a video can stay black while its sound plays, even with the needed codec packages installed. The cause is still open. Audio, PDF, and text files open normally.
 - With the window maximized, a window button can keep its hover color after the pointer leaves the window through the top edge, until the pointer comes back in ([gpui-kit#3987](https://github.com/longbridge/gpui-kit/issues/3987)).
 - The AppImage updates itself when it sits in a folder you can write to; a copy installed any other way, or in a folder you cannot write to, does not.
 
@@ -61,7 +69,7 @@ Updates keep your shortcuts as they are: the Start Menu shortcut is renewed, and
 
 ## Mail
 
-Each email's HTML renders in the system web view: WKWebView on macOS, WebKitGTK on Linux, and WebView2 on Windows. The page runs none of the email's scripts, frames, or forms, and its links open in the default browser. Notifications for new mail and the unread count follow each system's notes above.
+Each email's HTML renders in the system web view: WKWebView on macOS, WebKitGTK on Linux, and WebView2 on Windows. Notifications for new mail and the unread count follow each system's notes above.
 
 ## Shortcuts
 
@@ -91,7 +99,8 @@ On Windows, the web views keep their data in `%LOCALAPPDATA%\dev.felipefdl.worki
 
 Every system needs Rust 1.100.0 or newer, `protoc` (the Protocol Buffers compiler), and CMake and libclang, which build BoringSSL, the TLS library of the engine's HTTP client (`wreq`).
 
-- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake libvpx` (libvpx is the codec of a call's shared screen, linked into the binary). With an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
+- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake libvpx` (libvpx is the codec of a call's shared screen, linked into the binary).
+- **macOS signing:** with an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
 - **Linux:** [just](https://github.com/casey/just) and the development packages. On Debian and Ubuntu:
 
   ```bash
@@ -102,4 +111,9 @@ Every system needs Rust 1.100.0 or newer, `protoc` (the Protocol Buffers compile
 
   `./scripts/package-linux.sh` builds the AppImage into `target/dist`.
 
-- **Windows:** the MSVC Rust toolchain with the Visual Studio Build Tools (C++, the Windows SDK, and CMake), LLVM (clang and libclang) and `protoc` on the `PATH`. On x64, BoringSSL builds its assembly with [NASM](https://www.nasm.us/), which must be on the `PATH` too (`winget install NASM.NASM`, then add `C:\Program Files\NASM`). On Arm64, MSVC cannot assemble BoringSSL's code, so it builds without assembly: `scripts/package-windows.ps1` sets `CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc` to `scripts/boringssl-windows-arm64.cmake`; set it the same way before a `cargo` command of your own. The `just` recipes are for macOS and Linux; on Windows, run the app with `cargo run --release -p working` (set `WORKING_DEMO=1` for the demo) and build the installer with `pwsh scripts/package-windows.ps1`, which needs `cargo install cargo-packager --version 0.11.8 --locked`.
+- **Windows:**
+  - Toolchain: the MSVC Rust toolchain with the Visual Studio Build Tools (C++, the Windows SDK, and CMake), and LLVM (clang and libclang) and `protoc` on the `PATH`.
+  - x64: BoringSSL builds its assembly with [NASM](https://www.nasm.us/), which must be on the `PATH` too (`winget install NASM.NASM`, then add `C:\Program Files\NASM`).
+  - Arm64: MSVC cannot assemble BoringSSL's code, so it builds without assembly. `scripts/package-windows.ps1` sets `CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc` to `scripts/boringssl-windows-arm64.cmake`; set it the same way before a `cargo` command of your own.
+  - Running: the `just` recipes are for macOS and Linux. On Windows, run the app with `cargo run --release -p working` (set `WORKING_DEMO=1` for the demo).
+  - Packaging: build the installer with `pwsh scripts/package-windows.ps1`, which needs `cargo install cargo-packager --version 0.11.8 --locked`.
