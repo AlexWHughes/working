@@ -118,6 +118,8 @@ struct Shared {
   changed: Notify,
   /// The person's raised hand, by the name Meet gave it.
   hand: Mutex<Option<String>>,
+  /// The names of this person's own devices that left the meeting, or whose share can no longer be sent.
+  lost: mpsc::UnboundedSender<String>,
   /// The person left, or the call's handle is gone.
   gone: Arc<AtomicBool>,
 }
@@ -146,17 +148,24 @@ impl Shared {
           }
         },
         Change::Device { name, here, presentation, .. } => {
-          {
+          let was_screen = {
             let mut screens = locked(&self.screens);
+            let was = screens.contains(name);
             screens.retain(|screen| screen != name);
             if *here && *presentation {
               screens.push(name.clone());
             }
-          }
+            was
+          };
           // Meet does not always end the streams of a device that left: a screen that is gone would stay the
           // one to watch.
           if !*here {
             locked(&self.streams).retain(|_, stream| stream.device != *name);
+            // Meet took this person's own shared screen out: a share that still looked on would show nobody.
+            // A device not yet let in is not here either, so only one that was.
+            if was_screen && locked(&self.own).contains(name) {
+              let _ = self.lost.send(name.clone());
+            }
           }
           self.changed.notify_one();
         },
@@ -829,15 +838,16 @@ async fn present((track, ssrc): Sending, screens: flume::Receiver<Screen>, scree
   Ok(())
 }
 
-/// A shared screen under way: its device's link and the task that sends it.
+/// A shared screen under way: its device's link and the tasks that send it, watch its connection, and keep its
+/// device in the meeting.
 struct Share {
   link: Arc<Link>,
-  sending: tokio::task::JoinHandle<()>,
+  tasks: [tokio::task::JoinHandle<()>; 3],
 }
 
 /// Starts sharing: a second device joins, announces its picture, and the meeting is told it presents.
 async fn start_share(main: &Link, screens: flume::Receiver<Screen>, shared: &Arc<Shared>) -> Result<Share> {
-  let (link, _states) = Box::pin(link(main.room.second().await?, true, shared)).await?;
+  let (link, mut states) = Box::pin(link(main.room.second().await?, true, shared)).await?;
   let link = Arc::new(link);
   let told = async {
     link.announce(true, false).await?;
@@ -850,12 +860,49 @@ async fn start_share(main: &Link, screens: flume::Receiver<Screen>, shared: &Arc
     return Err(error);
   }
   let picture = (link.track.clone(), link.ssrc);
-  let sending = tokio::spawn(async move {
-    if let Err(error) = present(picture, screens, true).await {
-      tracing::warn!("meet: the screen stopped: {error}");
+  let sending = tokio::spawn({
+    let (lost, name) = (shared.lost.clone(), link.device.name.clone());
+    async move {
+      if let Err(error) = present(picture, screens, true).await {
+        tracing::warn!("meet: the screen stopped: {error}");
+      }
+      let _ = lost.send(name);
     }
   });
-  Ok(Share { link, sending })
+  let watching = tokio::spawn({
+    let (lost, name) = (shared.lost.clone(), link.device.name.clone());
+    async move {
+      loop {
+        let state = states.recv().await;
+        if matches!(
+          state,
+          Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None
+        ) {
+          tracing::warn!("meet: the screen's connection was lost");
+          let _ = lost.send(name);
+          break;
+        }
+      }
+    }
+  });
+  // Meet takes a device that stops reading the call's state out of the meeting after about two minutes, and
+  // only the device's own calls keep its token fresh.
+  let syncing = tokio::spawn({
+    let link = link.clone();
+    async move {
+      let mut every = tokio::time::interval_at(tokio::time::Instant::now() + SYNC_EVERY, SYNC_EVERY);
+      loop {
+        every.tick().await;
+        if let Err(error) = link.room.sync().await {
+          tracing::debug!("meet: the screen's sync: {error}");
+        }
+      }
+    }
+  });
+  Ok(Share {
+    link,
+    tasks: [sending, watching, syncing],
+  })
 }
 
 /// What a running call holds between orders.
@@ -960,7 +1007,9 @@ impl Running {
 
   async fn stop_share(&mut self) {
     if let Some(share) = self.share.take() {
-      share.sending.abort();
+      for task in &share.tasks {
+        task.abort();
+      }
       share.link.leave().await;
       locked(&self.shared.own).retain(|name| *name != share.link.device.name);
       let _ = self.shared.events.send(Event::Sharing(None));
@@ -994,6 +1043,7 @@ pub(crate) async fn run(start: Start) {
 
 async fn call(mut start: Start) -> Result<()> {
   let (heard, heard_rx) = mpsc::unbounded_channel();
+  let (lost, mut lost_rx) = mpsc::unbounded_channel();
   let shared = Arc::new(Shared {
     events: start.events,
     heard,
@@ -1006,6 +1056,7 @@ async fn call(mut start: Start) -> Result<()> {
     loud: Mutex::default(),
     changed: Notify::new(),
     hand: Mutex::default(),
+    lost,
     gone: start.gone,
   });
   let room = Room::open(&start.code).await?;
@@ -1054,6 +1105,13 @@ async fn call(mut start: Start) -> Result<()> {
       state = states.recv() => {
         if matches!(state, Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None) {
           break Err(anyhow::anyhow!("the connection to Meet was lost"));
+        }
+      },
+      Some(device) = lost_rx.recv() => {
+        // Only the share under way: a share that was stopped is heard leaving too.
+        if running.share.as_ref().is_some_and(|share| share.link.device.name == device) {
+          tracing::warn!("meet: the shared screen is gone, the share ends");
+          running.stop_share().await;
         }
       },
       _ = sync.tick() => {

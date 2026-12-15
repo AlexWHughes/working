@@ -2,6 +2,11 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.27.1 - 2026-12-14
+
+- **A shared screen stays up.** In a call on macOS, the screen you share no longer disappears for the others after a couple of minutes while Working still says you are sharing.
+- If a share does stop on its own, Working now says so: the sharing note and the macOS sharing indicator go away, the call goes on, and you can share again.
+
 ## 0.27.0 - 2026-12-12
 
 - **Calls are built into Working on macOS.** A Meet call no longer runs Google's web page inside the window. Working connects to the meeting itself and draws the people, who is speaking, the shared screens, and the chat. Closing the window leaves the meeting at once.
