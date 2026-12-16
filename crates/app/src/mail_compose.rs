@@ -627,6 +627,8 @@ impl MailView {
           "mail-compose-rewrite-pulse",
           busy,
           always,
+          // A new email answers nothing.
+          false,
           cx,
           |this, _, window, cx| this.rewrite_body(false, window, cx),
         ))

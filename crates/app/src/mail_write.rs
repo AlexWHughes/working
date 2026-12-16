@@ -346,7 +346,9 @@ impl MailView {
     } else {
       return;
     };
-    if crate::rewrite::nothing_to_rewrite(&composer.read(cx).value()) {
+    // A click on an empty reply writes the answer to the thread. Send never does: nothing goes out unread.
+    let answer = !then_send && !composing && crate::rewrite::answers(&composer.read(cx).value(), cx);
+    if !answer && crate::rewrite::nothing_to_rewrite(&composer.read(cx).value()) {
       if then_send {
         if composing {
           self.dispatch_compose(cx);
@@ -382,6 +384,9 @@ impl MailView {
           }),
       )
     };
+    if answer && context.is_empty() {
+      return;
+    }
     self.rewrite_error = None;
     self.rewriting = true;
     self.rewrite_task = Some(crate::rewrite::spawn(
@@ -564,6 +569,7 @@ impl MailView {
               "mail-reply-rewrite-pulse",
               self.rewriting,
               always,
+              crate::rewrite::answers(&reply.editor.read(cx).value(), cx),
               cx,
               |this, _, window, cx| this.rewrite_body(false, window, cx),
             ))

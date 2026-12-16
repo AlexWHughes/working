@@ -2079,15 +2079,15 @@ impl ConversationView {
       from = range.end;
     }
     words.push_str(draft.get(from..).unwrap_or_default());
-    if crate::rewrite::nothing_to_rewrite(&words) {
+    // A click on an empty composer writes the answer to the conversation. Enter never does: nothing goes out unread.
+    let answer = !then_send && crate::rewrite::answers(&draft, cx);
+    if !answer && crate::rewrite::nothing_to_rewrite(&words) {
       // Files, links, or mentions alone have nothing to rewrite.
       if then_send {
         self.send_from(in_thread, window, cx);
       }
       return;
     }
-    self.rewrite_error = None;
-    self.rewriting = Some(in_thread);
     let topic = match (&self.thread, in_thread) {
       (Some(thread), true) => Some(&thread.topic),
       _ => None,
@@ -2107,6 +2107,11 @@ impl ConversationView {
           (from, message.text.as_str())
         }),
     );
+    if answer && context.is_empty() {
+      return;
+    }
+    self.rewrite_error = None;
+    self.rewriting = Some(in_thread);
     let field = composer.clone();
     self.rewrite_task = Some(crate::rewrite::spawn(
       composer,
@@ -2364,6 +2369,10 @@ impl ConversationView {
           ("rewrite-pulse", usize::from(in_thread)),
           busy,
           always,
+          !self.messages.is_empty()
+            && self
+              .composer_of(in_thread)
+              .is_some_and(|composer| crate::rewrite::answers(&composer.read(cx).value(), cx)),
           cx,
           move |this, _, window, cx| this.rewrite(in_thread, false, window, cx),
         ))
