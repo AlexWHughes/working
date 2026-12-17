@@ -2,6 +2,12 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.28.0 - 2026-12-17
+
+- **Gemini takes notes from the call window.** In a call on macOS, a new button opens a Notes panel that starts Gemini's notes, with the call's transcript unless you switch it off. Stopping asks once more, as Meet does, and can stop the transcript too. Google decides which accounts may use it.
+- **Rewrite writes an answer on an empty draft.** With nothing typed in a Chat message or a Mail reply, the Rewrite button and its key now write a reply from the conversation so far. Nothing is sent until you send it.
+- Agents can have Gemini take notes in the call you are in, and see whether notes and the transcript are on. Starting and stopping needs Let agents act in Meet.
+
 ## 0.27.1 - 2026-12-14
 
 - **A shared screen stays up.** In a call on macOS, the screen you share no longer disappears for the others after a couple of minutes while Working still says you are sharing.
