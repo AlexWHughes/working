@@ -206,6 +206,8 @@ fn main() {
         Change::StreamEnded(_) => println!("a stream ended"),
         Change::HandRaised { device, .. } => println!("hand of {} raised", short(&device)),
         Change::HandLowered(name) => println!("hand {} lowered", short(&name)),
+        Change::Notes { on, .. } => println!("Gemini's notes are {}", if on { "on" } else { "over" }),
+        Change::Transcript { on, .. } => println!("the transcript is {}", if on { "on" } else { "over" }),
         Change::Message { device, text, .. } => {
           println!("message of {} characters from {}", text.chars().count(), short(&device));
         },
@@ -214,6 +216,7 @@ fn main() {
         println!("speaking: {:?}", devices.iter().map(|device| short(device)).collect::<Vec<_>>());
       },
       Ok(Event::Sharing(screen)) => println!("sharing: {}", screen.is_some()),
+      Ok(Event::NotesRefused) => println!("Gemini's notes were refused"),
       Ok(Event::Ended(why)) => {
         println!("ended: {}", why.unwrap_or_else(|| "left".into()));
         return;

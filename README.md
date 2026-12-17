@@ -147,7 +147,7 @@ Working serves one MCP server, named `working`, so agents on your computer can w
 | Chat | `inbox`, `recent_activity`, `find_conversations`, `read_conversation`, `search_messages` | **Let agents send messages:** `send_message` |
 | Mail | `mail_inbox`, `mail_search`, `mail_read_thread`, `mail_html`, `mail_eml`, `mail_labels`, `mail_attachment` | **Let agents send and change mail:** `mail_send`, `mail_reply`, `mail_forward`, `mail_draft`, `mail_send_draft`, `mail_discard_draft`, `mail_archive`, `mail_mark`, `mail_star`, `mail_label` |
 | Calendar | `calendar_list`, `calendar_events`, `calendar_get_event` | **Let agents change events:** `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`, `calendar_respond` |
-| Meet | `meet_upcoming`; `meet_call` for the call you are in on macOS | **Let agents act in Meet:** `meet_create_meeting`; in that call, `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_leave` |
+| Meet | `meet_upcoming`; `meet_call` for the call you are in on macOS | **Let agents act in Meet:** `meet_create_meeting`; in that call, `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_notes`, `meet_call_leave` |
 
 ### What to know before you allow writes
 

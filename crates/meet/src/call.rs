@@ -72,6 +72,8 @@ pub enum Event {
   Speaking(Vec<String>),
   /// This person's screen is being shared, as this device of its own, or stopped being.
   Sharing(Option<String>),
+  /// Meet refused to have Gemini take notes: the account may not, or the meeting does not allow it.
+  NotesRefused,
   /// The call is over, with what went wrong when something did.
   Ended(Option<String>),
 }
@@ -80,6 +82,11 @@ pub enum Event {
 pub(crate) enum Order {
   Mute(bool),
   Hand(bool),
+  /// Has Gemini take notes of the meeting, or stop, and the transcript with them when asked.
+  Notes {
+    on: bool,
+    transcript: bool,
+  },
   Say(String),
   Share(Option<flume::Receiver<Screen>>),
   /// Admits the device that asks to be let in, or denies it.
@@ -118,6 +125,10 @@ struct Shared {
   changed: Notify,
   /// The person's raised hand, by the name Meet gave it.
   hand: Mutex<Option<String>>,
+  /// The session of Gemini's notes under way, by the name Meet gave it, whoever started it.
+  notes: Mutex<Option<String>>,
+  /// The transcript under way, by the name Meet gave it, whoever started it.
+  transcript: Mutex<Option<String>>,
   /// The names of this person's own devices that left the meeting, or whose share can no longer be sent.
   lost: mpsc::UnboundedSender<String>,
   /// The person left, or the call's handle is gone.
@@ -145,6 +156,22 @@ impl Shared {
           let mut hand = locked(&self.hand);
           if hand.as_deref() == Some(name.as_str()) {
             *hand = None;
+          }
+        },
+        Change::Notes { name, on } => {
+          let mut notes = locked(&self.notes);
+          if *on {
+            *notes = Some(name.clone());
+          } else if notes.as_deref() == Some(name.as_str()) {
+            *notes = None;
+          }
+        },
+        Change::Transcript { name, on } => {
+          let mut transcript = locked(&self.transcript);
+          if *on {
+            *transcript = Some(name.clone());
+          } else if transcript.as_deref() == Some(name.as_str()) {
+            *transcript = None;
           }
         },
         Change::Device { name, here, presentation, .. } => {
@@ -961,6 +988,34 @@ impl Running {
           }
         }
       },
+      Order::Notes { on: true, transcript } => {
+        if locked(&self.shared.notes).is_none() {
+          match self.main.room.start_notes().await {
+            Ok(told) => self.shared.tell(told),
+            Err(error) => {
+              let _ = self.shared.events.send(Event::NotesRefused);
+              return Err(error);
+            },
+          }
+        }
+        if transcript && locked(&self.shared.transcript).is_none() {
+          let told = self.main.room.start_transcript().await?;
+          self.shared.tell(told);
+        }
+      },
+      // The transcript first: the answer to the last change is the one that says both are over.
+      Order::Notes { on: false, transcript } => {
+        let written = locked(&self.shared.transcript).clone();
+        if let Some(written) = written.filter(|_| transcript) {
+          let told = self.main.room.stop_transcript(&written).await?;
+          self.shared.tell(told);
+        }
+        let notes = locked(&self.shared.notes).clone();
+        if let Some(notes) = notes {
+          let told = self.main.room.stop_notes(&notes).await?;
+          self.shared.tell(told);
+        }
+      },
       Order::Admit(device, admit) => {
         let told = self.main.room.admit(&device, admit).await?;
         tracing::debug!("meet: answered someone at the door, {} changes back", told.len());
@@ -1056,6 +1111,8 @@ async fn call(mut start: Start) -> Result<()> {
     loud: Mutex::default(),
     changed: Notify::new(),
     hand: Mutex::default(),
+    notes: Mutex::default(),
+    transcript: Mutex::default(),
     lost,
     gone: start.gone,
   });

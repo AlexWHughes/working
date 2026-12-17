@@ -133,6 +133,7 @@ const groups: Group[] = [
       ["meet_call_say", "Writes a message in that call's chat, as you."],
       ["meet_call_admit", "Lets in someone who asks to join that call."],
       ["meet_call_deny", "Refuses someone who asks to join that call."],
+      ["meet_call_notes", "Has Gemini take notes of that call, or stop."],
       ["meet_call_leave", "Leaves that call."],
     ],
   },

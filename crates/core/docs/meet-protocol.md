@@ -9,6 +9,14 @@ Neither the Chat API nor a documented one: `Room` makes the calls Meet's own pag
 - `x-goog-meeting-token`: a token of the meeting, held in the page's data (`bootstrap`); every answer may replace it.
 - Never log the token or a refusal's body.
 
+## Gemini's notes
+
+- A session of notes is `call_info` field 29 of the meeting (`MeetingSpaceService/UpdateMeetingSpace`), named `spaces/<id>/smartNotes/<uuid>`. Its state is `{2: {1: state}}`: 1 asked for, 2 being taken, 3 over.
+- Start: `{1: {1: space, 6: {29: {2: {1: 1}, 3: 1}}}, 2: {1: "call_info.smart_notes_session_info"}, 3: <12 letters of the request's own>}`. The answer is the whole meeting, with the session's name.
+- Stop: the session's name and state 3, under the mask `call_info.smart_notes_session_info.session_state_info.session_state`.
+- The transcript is a session of the same shape on field 17 (`call_info.transcription_session_info`, `spaces/<id>/transcriptions/<uuid>`), without the start's `3: 1`. The page starts it right after the notes when "Also start transcription" is ticked, and stops both at once.
+- An answer may still call the other session by its state before the change. The app stops the transcript first and the notes last, so the last answer is the one that says both are over.
+
 ## Media session captures
 
 | File | Is |

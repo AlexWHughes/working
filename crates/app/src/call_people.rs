@@ -139,7 +139,7 @@ impl Roster {
         self.hands.push((name.clone(), device.clone()));
       },
       Change::HandLowered(name) => self.hands.retain(|(hand, _)| hand != name),
-      Change::Message { .. } => {},
+      Change::Message { .. } | Change::Notes { .. } | Change::Transcript { .. } => {},
     }
   }
 

@@ -51,6 +51,8 @@ struct Demo {
   ends: Ends,
   messages: u32,
   hand: bool,
+  notes: bool,
+  transcript: bool,
 }
 
 impl Demo {
@@ -121,6 +123,22 @@ impl Demo {
       },
       Order::Share(screens) => {
         let _ = self.ends.events.send(Event::Sharing(screens.map(|_| device(OWN_SCREEN))));
+      },
+      Order::Notes { on, transcript } => {
+        if on != self.notes {
+          self.notes = on;
+          self.tell(Change::Notes {
+            name: format!("{SPACE}/smartNotes/1"),
+            on,
+          });
+        }
+        if transcript && on != self.transcript {
+          self.transcript = on;
+          self.tell(Change::Transcript {
+            name: format!("{SPACE}/transcriptions/1"),
+            on,
+          });
+        }
       },
       Order::Admit(name, admit) if name == device(GUEST.0) => {
         self.person(GUEST.0, GUEST.1, false, admit);
@@ -209,7 +227,13 @@ fn screen(step: u64) -> Picture {
 
 /// Runs the made-up call until it is left or its handle is dropped.
 pub fn run(ends: Ends) {
-  let mut demo = Demo { ends, messages: 0, hand: false };
+  let mut demo = Demo {
+    ends,
+    messages: 0,
+    hand: false,
+    notes: false,
+    transcript: false,
+  };
   let _ = demo.ends.events.send(Event::Joined(OWN.into()));
   demo.person(1, "You", false, true);
   for (number, name) in OTHERS {

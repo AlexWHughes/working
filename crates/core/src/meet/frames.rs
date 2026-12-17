@@ -242,6 +242,12 @@ const WAITING: u64 = 3;
 pub(super) const DENIED: u64 = 4;
 pub(super) const LEFT: u64 = 6;
 
+/// The states of a session of Gemini's notes or of the transcript, as Meet numbers them: asked for, under way,
+/// and over.
+pub(super) const NOTES_STARTING: u64 = 1;
+const NOTES_ON: u64 = 2;
+pub(super) const NOTES_OVER: u64 = 3;
+
 /// One thing a call told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -285,6 +291,20 @@ pub enum Change {
     text: String,
     /// When it was written, in seconds since 1970.
     seconds: u64,
+  },
+  /// Gemini began to take notes of the meeting, or stopped.
+  Notes {
+    /// `spaces/<id>/smartNotes/<uuid>`.
+    name: String,
+    /// Notes are asked for or being taken, rather than over.
+    on: bool,
+  },
+  /// The meeting began to be transcribed, or stopped.
+  Transcript {
+    /// `spaces/<id>/transcriptions/<uuid>`.
+    name: String,
+    /// The transcript is asked for or being written, rather than over.
+    on: bool,
   },
 }
 
@@ -356,6 +376,20 @@ fn shape(fields: &Fields) -> Option<Change> {
         person: wire::text(&sender, 1).unwrap_or_default(),
         text: wire::text(&wire::message(fields, 5)?, 1)?,
         seconds: wire::message(fields, 4).map_or(0, |time| wire::number(&time, 1)),
+        name,
+      });
+    }
+    if name.contains("/smartNotes/") {
+      let state = wire::number(&wire::message(fields, 2)?, 1);
+      return Some(Change::Notes {
+        on: matches!(state, NOTES_STARTING | NOTES_ON),
+        name,
+      });
+    }
+    if name.contains("/transcriptions/") {
+      let state = wire::number(&wire::message(fields, 2)?, 1);
+      return Some(Change::Transcript {
+        on: matches!(state, NOTES_STARTING | NOTES_ON),
         name,
       });
     }
@@ -485,6 +519,34 @@ mod tests {
         person: "Riley Brooks".into(),
         text: "see you at ten".into(),
         seconds: 1_700_000_000,
+      }]
+    );
+    let notes = |state: u64| {
+      let session = [
+        bytes(1, b"spaces/abcdefghijkl/smartNotes/0a1b"),
+        bytes(2, &[varint(1, state), bytes(3, DEVICE.as_bytes())].concat()),
+        varint(3, 1),
+      ]
+      .concat();
+      // As the answer to `UpdateMeetingSpace` holds it: the meeting, its call, the session.
+      let space = [bytes(1, b"spaces/abcdefghijkl"), bytes(6, &bytes(29, &session))].concat();
+      changes(&space)
+    };
+    for (state, on) in [(1, true), (2, true), (3, false)] {
+      assert_eq!(
+        notes(state),
+        [Change::Notes {
+          name: "spaces/abcdefghijkl/smartNotes/0a1b".into(),
+          on,
+        }]
+      );
+    }
+    let transcript = [bytes(1, b"spaces/abcdefghijkl/transcriptions/0a1b"), bytes(2, &varint(1, 3))].concat();
+    assert_eq!(
+      changes(&bytes(6, &bytes(17, &transcript))),
+      [Change::Transcript {
+        name: "spaces/abcdefghijkl/transcriptions/0a1b".into(),
+        on: false,
       }]
     );
   }

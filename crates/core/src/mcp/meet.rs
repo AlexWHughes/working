@@ -17,12 +17,13 @@ use crate::model::CalendarEvent;
 pub(super) const INSTRUCTIONS: &str = "Google Meet: meet_create_meeting makes a new meeting and answers its link, to \
 share with whoever should join; it is in no chat and on no calendar. meet_upcoming lists the user's next calendar \
 events that have a Meet link. While the user is in a call in Working, meet_call says who is in it, who speaks, whose \
-hand is up, who asks to be let in, and its chat; meet_call_mute, meet_call_camera, meet_call_hand, and meet_call_say act in it as \
-the user, meet_call_admit and meet_call_deny answer someone who asks to be let in, and meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
+hand is up, who asks to be let in, whether Gemini takes notes, and its chat; meet_call_mute, meet_call_camera, meet_call_hand, \
+and meet_call_say act in it as the user, meet_call_admit and meet_call_deny answer someone who asks to be let in, \
+meet_call_notes has Gemini take notes of the meeting or stop, and meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
 a call only from its own window.";
 
 /// Every Meet tool.
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 11] = [
   "meet_create_meeting",
   "meet_upcoming",
   "meet_call",
@@ -32,12 +33,13 @@ const TOOLS: [&str; 10] = [
   "meet_call_say",
   "meet_call_admit",
   "meet_call_deny",
+  "meet_call_notes",
   "meet_call_leave",
 ];
 
 /// The tools that change something: making a meeting, and everything done in a call. They are listed and run only
 /// while agents may act in Meet.
-const WRITE_TOOLS: [&str; 8] = [
+const WRITE_TOOLS: [&str; 9] = [
   "meet_create_meeting",
   "meet_call_mute",
   "meet_call_hand",
@@ -45,6 +47,7 @@ const WRITE_TOOLS: [&str; 8] = [
   "meet_call_say",
   "meet_call_admit",
   "meet_call_deny",
+  "meet_call_notes",
   "meet_call_leave",
 ];
 
@@ -84,11 +87,12 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
   ]
   .into_iter()
   .chain(call_tools())
+  .chain(meeting_tools())
   .filter(|tool| writable || !tool["name"].as_str().is_some_and(|name| WRITE_TOOLS.contains(&name)))
   .collect()
 }
 
-/// The tools that act in the call the user is in.
+/// The tools of the user's own side of the call they are in.
 fn call_tools() -> Vec<Value> {
   vec![
     json!({
@@ -150,6 +154,12 @@ fn call_tools() -> Vec<Value> {
       },
       "annotations": writes(false, false),
     }),
+  ]
+}
+
+/// The tools that act on the meeting of that call: its door, Gemini's notes, and leaving it.
+fn meeting_tools() -> Vec<Value> {
+  vec![
     json!({
       "name": "meet_call_admit",
       "title": "Let someone into the call",
@@ -175,6 +185,27 @@ fn call_tools() -> Vec<Value> {
         "additionalProperties": false
       },
       "annotations": writes(true, true),
+    }),
+    json!({
+      "name": "meet_call_notes",
+      "title": "Have Gemini take notes of the call",
+      "description": "Have Gemini take notes of the call the user is in, or stop, as Meet's own button does: the \
+    call's transcript starts and stops with the notes unless transcript is false. Everyone in the call is told, \
+    and when the notes stop Gemini writes them up and sends them to the meeting's hosts. Google decides who may: \
+    when it refuses, meet_call goes on saying no notes are taken.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "on": { "type": "boolean", "description": "true starts the notes, false stops them." },
+          "transcript": {
+            "type": "boolean",
+            "description": "Start or stop the call's transcript with the notes. Default true."
+          }
+        },
+        "required": ["on"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
     }),
     json!({
       "name": "meet_call_leave",
@@ -203,6 +234,15 @@ pub(super) async fn call(engine: &Arc<Engine>, writable: bool, name: &str, argum
     "meet_call_say" => parse::<SayArgs>(arguments).and_then(|args| say(engine, &args.text)),
     "meet_call_admit" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, true)),
     "meet_call_deny" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, false)),
+    "meet_call_notes" => parse::<NotesArgs>(arguments).and_then(|args| {
+      act(
+        engine,
+        Ask::Notes {
+          on: args.on,
+          transcript: args.transcript.unwrap_or(true),
+        },
+      )
+    }),
     "meet_call_leave" => no_arguments(name, &arguments).and_then(|()| act(engine, Ask::Leave)),
     _ => return None,
   };
@@ -242,6 +282,13 @@ struct SayArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NotesArgs {
+  on: bool,
+  transcript: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GuestArgs {
   name: String,
 }
@@ -263,6 +310,12 @@ fn status_lines(status: &Status) -> String {
       format!(" ({})", notes.join(", "))
     };
     let _ = writeln!(out, "- {}{notes}", person.name);
+  }
+  match (status.notes, status.transcript) {
+    (true, true) => out.push_str("Gemini is taking notes, and the call is being transcribed.\n"),
+    (true, false) => out.push_str("Gemini is taking notes.\n"),
+    (false, true) => out.push_str("The call is being transcribed.\n"),
+    (false, false) => {},
   }
   if !status.waiting.is_empty() {
     out.push_str("Asking to be let in:\n");
@@ -308,6 +361,8 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
     Ask::Mute(false) => "The microphone is on.",
     Ask::Hand(true) => "The hand is up.",
     Ask::Hand(false) => "The hand is down.",
+    Ask::Notes { on: true, .. } => "Asked Gemini to take notes: meet_call says once it does.",
+    Ask::Notes { on: false, .. } => "Asked Gemini to stop taking notes.",
     Ask::Camera(true) => "The camera is turning on.",
     Ask::Camera(false) => "The camera is off.",
     Ask::Say(_) => "Sent to the call's chat.",
@@ -432,6 +487,8 @@ mod tests {
   fn a_call_reads_as_its_people_and_its_chat() {
     let status = Status {
       no_camera: false,
+      notes: true,
+      transcript: false,
       code: "abc-defg-hij".into(),
       joined: true,
       people: vec![
@@ -457,7 +514,7 @@ mod tests {
     };
     assert_eq!(
       status_lines(&status),
-      "Call abc-defg-hij\n- Sam Lee (the user, microphone off)\n- Jordan Park (speaking, hand up)\nAsking to be let in:\n- Morgan \
+      "Call abc-defg-hij\n- Sam Lee (the user, microphone off)\n- Jordan Park (speaking, hand up)\nGemini is taking notes.\nAsking to be let in:\n- Morgan \
        Diaz\nChat:\n  Jordan Park: ready when you are\n  the user: one minute\n"
     );
     assert!(status_lines(&Status::default()).ends_with("(joining)\nChat: no messages.\n"));

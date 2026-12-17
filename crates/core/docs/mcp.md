@@ -25,7 +25,7 @@ Tool names, arguments, defaults, and refusal texts live in each tool's schema an
 
 ## Meet call tools
 
-- `meet_call` reads the call the user is in; `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_leave` act in it.
+- `meet_call` reads the call the user is in; `meet_call_mute`, `meet_call_camera`, `meet_call_hand`, `meet_call_say`, `meet_call_admit`, `meet_call_deny`, `meet_call_notes`, `meet_call_leave` act in it.
 - The call runs beside its window, outside this crate, so they go through `meet::live`: the window registers its call, keeps a `Status` current, and takes each `Ask` as a press of its own control.
 - Acting tools: listed and run only with `McpConfig::meet_write`; refused while the call is still joining (leave aside); answer that there is no call when none is registered.
 - Someone at the door is answered by their device, and only when exactly one person waiting has the name asked for.

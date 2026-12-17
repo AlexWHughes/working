@@ -102,6 +102,8 @@ pub mod call {
   pub const SHARE: &str = "secondary-shift-s";
   /// Control-Command, as Meet has it.
   pub const HAND: &str = "ctrl-cmd-h";
+  /// Gemini's notes, which Meet has no key for: beside the hand's.
+  pub const NOTES: &str = "ctrl-cmd-n";
   pub const CHAT: &str = "ctrl-cmd-c";
   pub const LEAVE: &str = "secondary-shift-h";
 }

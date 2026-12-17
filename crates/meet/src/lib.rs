@@ -147,6 +147,13 @@ impl Call {
     let _ = self.orders.send(Order::Hand(raised));
   }
 
+  /// Has Gemini take notes of the meeting, or stop, which everyone in the call is told. With `transcript`, the
+  /// meeting's transcript starts and stops with them. An account that may not is refused
+  /// ([`Event::NotesRefused`]).
+  pub fn take_notes(&self, on: bool, transcript: bool) {
+    let _ = self.orders.send(Order::Notes { on, transcript });
+  }
+
   /// Writes a message in the call's chat.
   pub fn say(&self, text: &str) {
     let _ = self.orders.send(Order::Say(text.to_owned()));

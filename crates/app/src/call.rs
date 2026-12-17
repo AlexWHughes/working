@@ -80,6 +80,7 @@ actions!(
     ToggleCamera,
     ShareScreen,
     ToggleHand,
+    ToggleNotes,
     ToggleChat,
     LeaveCall
   ]
@@ -94,17 +95,20 @@ pub enum Control {
   Camera,
   Share,
   Hand,
+  /// Gemini takes notes of the meeting.
+  Notes,
   Chat,
   Leave,
 }
 
 impl Control {
-  pub const ALL: [Self; 7] = [
+  pub const ALL: [Self; 8] = [
     Self::Mic,
     Self::Audio,
     Self::Camera,
     Self::Share,
     Self::Hand,
+    Self::Notes,
     Self::Chat,
     Self::Leave,
   ];
@@ -117,6 +121,7 @@ impl Control {
       Self::Camera => keys::call::CAMERA,
       Self::Share => keys::call::SHARE,
       Self::Hand => keys::call::HAND,
+      Self::Notes => keys::call::NOTES,
       Self::Chat => keys::call::CHAT,
       Self::Leave => keys::call::LEAVE,
     }
@@ -130,6 +135,7 @@ impl Control {
       Self::Camera => Box::new(ToggleCamera),
       Self::Share => Box::new(ShareScreen),
       Self::Hand => Box::new(ToggleHand),
+      Self::Notes => Box::new(ToggleNotes),
       Self::Chat => Box::new(ToggleChat),
       Self::Leave => Box::new(LeaveCall),
     }
@@ -148,6 +154,8 @@ impl Control {
       Self::Share => "Share screen",
       Self::Hand if state.hand => "Lower hand",
       Self::Hand => "Raise hand",
+      Self::Notes if state.notes => "Gemini is taking notes",
+      Self::Notes => "Take notes with Gemini",
       Self::Chat if chat_shown => "Hide chat",
       Self::Chat => "Show chat",
       Self::Leave => "Leave call",
@@ -185,6 +193,10 @@ struct CallState {
   /// The camera is on.
   camera: bool,
   hand: bool,
+  /// Gemini is taking notes of the meeting, whoever asked it to.
+  notes: bool,
+  /// The meeting is being transcribed.
+  transcript: bool,
   /// The user is sharing their screen.
   presenting: bool,
   /// How loud the microphone is right now, 0 (silent or muted) to 4.
@@ -221,6 +233,12 @@ struct CallView {
   chat_shown: bool,
   /// The Audio panel is showing beside the stage, in the chat panel's place.
   audio_shown: bool,
+  /// The Notes panel is shown beside the stage.
+  notes_shown: bool,
+  /// The Notes panel's switch: the transcript starts, or stops, with the notes.
+  notes_transcript: bool,
+  /// The Notes panel asks whether the notes should really stop.
+  notes_stopping: bool,
   /// The microphones and speakers this Mac has, read while the Audio panel shows.
   devices: Devices,
   /// The Audio panel's select box that is open, by its title.
@@ -267,6 +285,8 @@ struct CallView {
   camera_asked: bool,
   /// Why the camera is not on, said on the stage until the next press of its button.
   camera_error: Option<SharedString>,
+  /// Meet refused to have Gemini take notes, until the next try.
+  notes_refused: bool,
   /// This call's place as the live one, which the MCP tools read and act on.
   live: live::Registration,
   _events: Task<()>,
@@ -369,6 +389,8 @@ impl CallView {
       mic: true,
       camera: false,
       hand: false,
+      notes: false,
+      transcript: false,
       presenting: false,
       voice: 0,
     };
@@ -418,6 +440,9 @@ impl CallView {
       chat: Chat::default(),
       chat_shown: false,
       audio_shown: false,
+      notes_shown: false,
+      notes_transcript: true,
+      notes_stopping: false,
       devices: Devices::default(),
       device_list: None,
       chat_seen: 0,
@@ -436,6 +461,7 @@ impl CallView {
       mirror: None,
       camera_asked: false,
       camera_error: None,
+      notes_refused: false,
       live,
       _events: events,
       _pictures: pictures,
@@ -580,6 +606,12 @@ impl CallView {
         self.on_message(&name, sender, &text, seconds, window, cx);
       },
       Event::Changed(change) => {
+        if let Change::Transcript { on, .. } = &change {
+          self.state.transcript = *on;
+        }
+        if let Change::Notes { on, .. } = &change {
+          self.state.notes = *on;
+        }
         let hand = self.roster.own_hand();
         let waiting = self.roster.waiting().len();
         self.roster.apply(&change);
@@ -593,6 +625,7 @@ impl CallView {
         }
         self.prune(window, cx);
       },
+      Event::NotesRefused => self.notes_refused = true,
       Event::Speaking(devices) => self.roster.speaking(devices),
       Event::Sharing(screen) => {
         self.state.presenting = screen.is_some();
@@ -639,6 +672,8 @@ impl CallView {
       code: self.code.to_string(),
       joined: self.state.phase == Phase::Call,
       no_camera: cx.global::<Settings>().call_camera == CallCamera::AlwaysOff,
+      notes: self.state.notes,
+      transcript: self.state.transcript,
       waiting: self
         .roster
         .waiting()
@@ -671,6 +706,7 @@ impl CallView {
     match ask {
       Ask::Mute(muted) => self.set_mic(!muted, cx),
       Ask::Hand(raised) => self.set_hand(raised, cx),
+      Ask::Notes { on, transcript } => self.set_notes(on, transcript, cx),
       Ask::Camera(on) => self.set_camera(on, cx),
       Ask::Say(text) => self.call.say(&text),
       // Only someone still at the door: the answer was for them, not for whoever knocks next.
@@ -755,6 +791,15 @@ impl CallView {
       self.call.mute(!on);
       self.refresh(cx);
     }
+  }
+
+  /// Has Gemini take notes, or stop. The button follows the call: it lights once Meet says notes are taken.
+  fn set_notes(&mut self, on: bool, transcript: bool, cx: &mut Context<Self>) {
+    self.notes_refused = false;
+    if self.state.notes != on {
+      self.call.take_notes(on, transcript);
+    }
+    self.refresh(cx);
   }
 
   fn set_hand(&mut self, raised: bool, cx: &mut Context<Self>) {
@@ -887,6 +932,7 @@ impl CallView {
 
   /// Shows or hides the Audio panel, which takes the chat panel's place.
   fn toggle_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.notes_shown = false;
     if self.chat_shown {
       self.toggle_chat(window, cx);
     }
@@ -900,6 +946,7 @@ impl CallView {
 
   fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.audio_shown = false;
+    self.notes_shown = false;
     self.chat_shown.toggle();
     if self.chat_shown {
       self.see_chat();
@@ -919,6 +966,7 @@ impl CallView {
       Control::Camera => self.set_camera(!self.state.camera, cx),
       Control::Share => self.toggle_share(cx),
       Control::Hand => self.set_hand(!self.state.hand, cx),
+      Control::Notes => self.toggle_notes(window, cx),
       Control::Chat => self.toggle_chat(window, cx),
       Control::Leave => self.close(window, cx),
     }
@@ -1505,6 +1553,128 @@ impl CallView {
       )
   }
 
+  /// Shows or hides the Notes panel, which takes the place of the chat's or the Audio panel. It opens as Meet's
+  /// own does: the transcript goes with the notes, and stopping is asked a second time.
+  fn toggle_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.chat_shown {
+      self.toggle_chat(window, cx);
+    }
+    self.audio_shown = false;
+    self.notes_shown.toggle();
+    self.notes_transcript = true;
+    self.notes_stopping = false;
+    cx.notify();
+  }
+
+  /// The Notes panel beside the stage, `width` wide, as Meet's own: it starts Gemini's notes, with the transcript
+  /// unless that is switched off, and stops them once the person said so twice.
+  fn notes_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    let state = self.state;
+    let line = |text: &'static str| div().px_2().pt_2().text_size(FONT_MD).text_color(rgb(TEXT)).child(text);
+    let small = |text: &'static str| div().px_2().text_size(FONT_XS).text_color(rgb(MUTED)).child(text);
+    let button = |id: &'static str, label: &'static str, background: Tone, foreground: Tone| {
+      div()
+        .id(id)
+        .h(px(32.))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(background))
+        .text_size(FONT_SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(foreground))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(label)
+    };
+    let transcript = |label: &'static str, cx: &mut Context<Self>| {
+      h_flex()
+        .id("notes-transcript")
+        .w_full()
+        .min_h(px(34.))
+        .px_2()
+        .py_1()
+        .gap_2()
+        .items_center()
+        .rounded(RADIUS_SM)
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(FIELD)))
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.notes_transcript.toggle();
+          cx.notify();
+        }))
+        .child(div().flex_1().min_w_0().text_size(FONT_MD).text_color(rgb(TEXT)).child(label))
+        .child(switch(self.notes_transcript, 18.))
+    };
+    let buttons = || h_flex().px_2().pt_2().gap_2();
+    let body = if !state.notes {
+      v_flex()
+        .gap_1()
+        .child(line("Let Gemini take notes for this meeting"))
+        .child(small(
+          "Notes will be sent to the host and co-hosts. Everyone in the call is told that notes are being taken.",
+        ))
+        .child(transcript("Also start transcription", cx))
+        .child(
+          buttons().child(button("notes-start", "Start taking notes", ACCENT, BG).on_click(cx.listener(
+            |this, _, _, cx| {
+              this.notes_shown = false;
+              this.set_notes(true, this.notes_transcript, cx);
+            },
+          ))),
+        )
+    } else if self.notes_stopping {
+      v_flex()
+        .gap_1()
+        .child(line("Stop taking notes?"))
+        .children(state.transcript.then(|| transcript("Also stop transcription", cx)))
+        .child(
+          buttons()
+            .child(
+              button("notes-cancel", "Cancel", FIELD, TEXT).on_click(cx.listener(|this, _, _, cx| {
+                this.notes_stopping = false;
+                cx.notify();
+              })),
+            )
+            .child(button("notes-stop", "Stop", ACCENT, BG).on_click(cx.listener(|this, _, _, cx| {
+              this.notes_shown = false;
+              this.set_notes(false, this.notes_transcript, cx);
+            }))),
+        )
+    } else {
+      v_flex()
+        .gap_1()
+        .child(line(if state.transcript {
+          "Gemini is taking notes, and the call is being transcribed"
+        } else {
+          "Gemini is taking notes"
+        }))
+        .child(
+          buttons().child(button("notes-end", "Stop taking notes", FIELD, TEXT).on_click(cx.listener(
+            |this, _, _, cx| {
+              this.notes_stopping = true;
+              this.notes_transcript = true;
+              cx.notify();
+            },
+          ))),
+        )
+    };
+    v_flex()
+      .w(px(width))
+      .h_full()
+      .flex_shrink_0()
+      .border_l_1()
+      .border_color(rgb(BORDER))
+      .child(Self::panel_head(
+        "Notes",
+        "notes-close",
+        cx.listener(|this, _, window, cx| this.toggle_notes(window, cx)),
+      ))
+      .child(div().flex_1().min_h_0().px_1().pb_3().child(body))
+  }
+
   /// Moves the meeting to the default browser: opens it there and closes this window.
   fn open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     cx.open_url(&self.url);
@@ -1767,6 +1937,14 @@ impl CallView {
             .map(|error| div().text_size(FONT_MD).text_color(rgb(ACCENT)).child(error)),
         )
         .children(self.state.presenting.then(|| note("You are sharing your screen")))
+        .children(self.state.notes.then(|| {
+          note(if self.state.transcript {
+            "Gemini is taking notes, and the call is being transcribed"
+          } else {
+            "Gemini is taking notes"
+          })
+        }))
+        .children(self.notes_refused.then(|| note("Gemini cannot take notes in this meeting")))
         .children((self.people.len() < 2).then(|| note("Nobody else is here"))),
     )
   }
@@ -1939,6 +2117,15 @@ impl Render for CallView {
           cx,
         ))
         .child(Self::named(
+          Self::control(
+            "notes",
+            Icon::Sparkles,
+            if state.notes || self.notes_shown { ACCENT_BG } else { FIELD },
+          ),
+          Control::Notes,
+          cx,
+        ))
+        .child(Self::named(
           Self::control("chat", Icon::MessageSquare, if chat_shown { ACCENT_BG } else { FIELD })
             .relative()
             .children((unread > 0).then(|| {
@@ -1976,6 +2163,8 @@ impl Render for CallView {
       Some(self.chat_panel(panel, cx))
     } else if audio_shown {
       Some(self.audio_panel(panel, cx))
+    } else if self.notes_shown {
+      Some(self.notes_panel(panel, cx))
     } else {
       None
     };
@@ -2006,6 +2195,7 @@ impl Render for CallView {
       .on_action(cx.listener(|this, _: &ToggleCamera, window, cx| this.press(Control::Camera, window, cx)))
       .on_action(cx.listener(|this, _: &ShareScreen, window, cx| this.press(Control::Share, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleHand, window, cx| this.press(Control::Hand, window, cx)))
+      .on_action(cx.listener(|this, _: &ToggleNotes, window, cx| this.press(Control::Notes, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.press(Control::Chat, window, cx)))
       .on_action(cx.listener(|this, _: &LeaveCall, window, cx| this.press(Control::Leave, window, cx)))
       .child(chrome::top_bar(bar, TOP_BAR_HEIGHT))

@@ -13,6 +13,13 @@ pub enum Ask {
   Mute(bool),
   /// Raise or lower the hand.
   Hand(bool),
+  /// Have Gemini take notes of the meeting, or stop.
+  Notes {
+    /// Take notes, rather than stop.
+    on: bool,
+    /// The transcript starts and stops with the notes.
+    transcript: bool,
+  },
   /// Turn the camera on or off.
   Camera(bool),
   /// Write a message in the call's chat.
@@ -73,6 +80,10 @@ pub struct Guest {
 
 /// What the live call looks like now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each flag is one fact about the call, told apart from the others"
+)]
 pub struct Status {
   /// The meeting's code, `abc-defg-hij`.
   pub code: String,
@@ -84,6 +95,10 @@ pub struct Status {
   pub waiting: Vec<Guest>,
   /// The person's settings keep the camera off in every call.
   pub no_camera: bool,
+  /// Gemini is taking notes of the meeting.
+  pub notes: bool,
+  /// The meeting is being transcribed.
+  pub transcript: bool,
   /// The chat's messages, oldest first: who wrote each (empty for the signed-in person) and its text.
   pub messages: Vec<(String, String)>,
 }

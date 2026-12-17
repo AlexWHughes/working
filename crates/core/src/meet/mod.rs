@@ -351,6 +351,35 @@ impl Room {
     Ok(())
   }
 
+  /// Asks Gemini to take notes of the meeting, which everyone in it is told. What comes back is the session of
+  /// notes Meet made, which [`Room::stop_notes`] takes by its name. Meet refuses an account that may not.
+  pub async fn start_notes(&self) -> Result<Vec<Change>> {
+    self.record(&record_start(&self.space, NOTES, &request_id())).await
+  }
+
+  /// Ends the session of notes `name` (`spaces/<id>/smartNotes/<uuid>`): Gemini writes the notes up and sends
+  /// them to the meeting's hosts.
+  pub async fn stop_notes(&self, name: &str) -> Result<Vec<Change>> {
+    self.record(&record_stop(&self.space, NOTES, name)).await
+  }
+
+  /// Has the meeting transcribed, which everyone in it is told: the session Meet made, which
+  /// [`Room::stop_transcript`] takes by its name.
+  pub async fn start_transcript(&self) -> Result<Vec<Change>> {
+    self.record(&record_start(&self.space, TRANSCRIPT, &request_id())).await
+  }
+
+  /// Ends the transcript `name` (`spaces/<id>/transcriptions/<uuid>`).
+  pub async fn stop_transcript(&self, name: &str) -> Result<Vec<Change>> {
+    self.record(&record_stop(&self.space, TRANSCRIPT, name)).await
+  }
+
+  /// Sends a change of one of the meeting's sessions, and gives what Meet answers of them.
+  async fn record(&self, request: &[u8]) -> Result<Vec<Change>> {
+    let (answer, _) = self.call("MeetingSpaceService/UpdateMeetingSpace", request).await?;
+    Ok(frames::changes(&answer))
+  }
+
   /// One of the page's calls: the answer's message and its headers. A new token in the answer replaces the room's.
   async fn call(&self, method: &str, body: &[u8]) -> Result<(Vec<u8>, Vec<(String, String)>)> {
     let now = SystemTime::now()
@@ -399,6 +428,44 @@ impl Room {
     tracing::debug!("meet: {name} answered {} bytes", body.len());
     Ok((STANDARD.decode(&body).unwrap_or_else(|_| body.to_vec()), headers))
   }
+}
+
+/// A session a meeting keeps of itself: its field in the meeting's call, and its name in a mask.
+type Record = (u32, &'static str);
+/// Gemini's notes.
+const NOTES: Record = (29, "call_info.smart_notes_session_info");
+/// The transcript.
+const TRANSCRIPT: Record = (17, "call_info.transcription_session_info");
+
+/// The twelve letters the page names a request that starts a session by.
+fn request_id() -> Vec<u8> {
+  const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+  (0..12)
+    .filter_map(|_| LETTERS.get(rand::random_range(0..LETTERS.len())).copied())
+    .collect()
+}
+
+/// The request that starts a session of `record` in the meeting `space`, as the page sends it, named `id`.
+fn record_start(space: &str, record: Record, id: &[u8]) -> Vec<u8> {
+  let mut session = bytes(2, &varint(1, frames::NOTES_STARTING));
+  // Only the notes carry it.
+  if record == NOTES {
+    session.extend(varint(3, 1));
+  }
+  [record_change(space, record.0, &session, record.1), bytes(3, id)].concat()
+}
+
+/// The request that ends the session `name` of `record`.
+fn record_stop(space: &str, record: Record, name: &str) -> Vec<u8> {
+  let session = [bytes(1, name.as_bytes()), bytes(2, &varint(1, frames::NOTES_OVER))].concat();
+  let mask = format!("{}.session_state_info.session_state", record.1);
+  record_change(space, record.0, &session, &mask)
+}
+
+/// The meeting with one of its sessions, and the mask that names the part of it to write.
+fn record_change(space: &str, field: u32, session: &[u8], mask: &str) -> Vec<u8> {
+  let space = [bytes(1, space.as_bytes()), bytes(6, &bytes(field, session))].concat();
+  [bytes(1, &space), bytes(2, &bytes(1, mask.as_bytes()))].concat()
 }
 
 /// Writes `to` over the first `from` in `bytes`, which must be as long.
@@ -468,8 +535,37 @@ mod tests {
 
   use super::wire::{bytes, varint};
   use super::{
-    MediaSession, TEMPLATE, TEMPLATE_ICE, TEMPLATE_SHARE, TEMPLATE_SHARE_ICE, bootstrap, ice_credentials, replace,
+    MediaSession, NOTES, TEMPLATE, TEMPLATE_ICE, TEMPLATE_SHARE, TEMPLATE_SHARE_ICE, TRANSCRIPT, bootstrap,
+    ice_credentials, record_start, record_stop, replace,
   };
+
+  #[test]
+  fn the_requests_of_notes_and_the_transcript_are_the_pages() {
+    assert_eq!(
+      record_start("spaces/abcdefghijkl", NOTES, b"abcdefghijkl"),
+      b"\n \n\x13spaces/abcdefghijkl2\t\xea\x01\x06\x12\x02\x08\x01\x18\x01\x12$\n\"call_info.smart_notes_session_info\x1a\x0cabcdefghijkl"
+    );
+    assert_eq!(
+      record_stop(
+        "spaces/abcdefghijkl",
+        NOTES,
+        "spaces/abcdefghijkl/smartNotes/01234567-89ab-cdef-0123-456789abcdef"
+      ),
+      b"\nc\n\x13spaces/abcdefghijkl2L\xea\x01I\nCspaces/abcdefghijkl/smartNotes/01234567-89ab-cdef-0123-456789abcdef\x12\x02\x08\x03\x12E\nCcall_info.smart_notes_session_info.session_state_info.session_state"
+    );
+    assert_eq!(
+      record_start("spaces/abcdefghijkl", TRANSCRIPT, b"abcdefghijkl"),
+      b"\n\x1e\n\x13spaces/abcdefghijkl2\x07\x8a\x01\x04\x12\x02\x08\x01\x12&\n$call_info.transcription_session_info\x1a\x0cabcdefghijkl"
+    );
+    assert_eq!(
+      record_stop(
+        "spaces/abcdefghijkl",
+        TRANSCRIPT,
+        "spaces/abcdefghijkl/transcriptions/01234567-89ab-cdef-0123-456789abcdef"
+      ),
+      b"\ng\n\x13spaces/abcdefghijkl2P\x8a\x01M\nGspaces/abcdefghijkl/transcriptions/01234567-89ab-cdef-0123-456789abcdef\x12\x02\x08\x03\x12G\nEcall_info.transcription_session_info.session_state_info.session_state"
+    );
+  }
 
   #[test]
   fn the_requests_hold_the_values_that_are_replaced() {
