@@ -2,6 +2,21 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.29.0 - 2026-12-22
+
+- **Play voice messages right in Chat.** Pause, jump to any point, change the speed, or download the recording. Audio attachments also play right in Mail.
+- **See the whole thread.** Opening a thread loads older replies, and the reply count includes messages beyond the preview. Scrolling back keeps your place as earlier messages load.
+- **Custom emoji appear in messages and reactions.** Hover over one to see its shortcode. Editing a message keeps its custom emoji.
+- **Choose calendars in Meet.** Open Calendars in the toolbar to pick which meetings you see. Meet and Calendar share your choices.
+- A meeting on several calendars appears once. Meetings that use the same link at different times each get their own entry.
+- On macOS, video in a Meet call resumes when someone turns their camera back on after a pause.
+- If Google offers a one-time security code at sign-in, choose "Get a code with your passkey" to get it in your browser. The sign-in page stays open in Working so you can enter the code.
+- Chat shows the sender's name for webhook messages. Membership notices name the people and groups added or removed.
+- Drag the scrollbar to move through messages, threads, and conversation lists.
+- In the Google Chat sidebar, unread conversations stay bold even when they don't count toward a collapsed section's notification total.
+- Hover over a conversation or focus it with the keyboard to see its pin. Hold Command on macOS or Ctrl on Windows and Linux to see shortcuts instead.
+- On Linux, emoji appear in sidebar names and tooltips. Typing accented letters with dead keys no longer crashes Working.
+
 ## 0.28.0 - 2026-12-17
 
 - **Gemini takes notes from the call window.** In a call on macOS, a new button opens a Notes panel that starts Gemini's notes, with the call's transcript unless you switch it off. Stopping asks once more, as Meet does, and can stop the transcript too. Google decides which accounts may use it.
