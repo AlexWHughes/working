@@ -80,6 +80,10 @@ Geometry (the list measures a row once, so receipts take no part in row layout):
 - The pill is also Jump to latest around a search hit; it lies over the list so it moves neither list nor composer.
 - Each `MessageList` redraws every minute for its rows' times.
 
+## Custom emoji
+
+- A custom emoji in a message or on a reaction draws its image through `Images` (`Core::fetch`). Until the image arrives, the shortcode shows.
+
 ## Scroll handler and hover toolbar
 
 - `check_scroll` (deferred from the scroll handler) reads `MessageList::at_top` / `at_end` and asks for older history at the top, newer history at the end of a window around a search hit, and clears the pill at the end.

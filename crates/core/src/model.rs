@@ -345,6 +345,13 @@ pub enum SpanKind {
   MentionAll,
   /// One item of a bulleted list: its line, without a bullet character (the UI draws the bullet).
   ListItem,
+  /// A custom emoji. `Message::text` holds its shortcode; the UI draws `url`.
+  CustomEmoji {
+    /// Image of the emoji. Load it with `Core::fetch`: it needs the session.
+    url: String,
+    /// The shortcode, shown until the image arrives.
+    shortcode: String,
+  },
 }
 
 /// Formatting over a byte range of `Message::text`, always on char boundaries.
@@ -395,12 +402,21 @@ pub struct Attachment {
 /// One emoji reaction on a message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
-  /// Emoji characters.
+  /// Emoji characters, or a custom emoji's shortcode.
   pub emoji: String,
   /// How many people used it.
   pub count: u32,
   /// True when the signed-in user is among them.
   pub mine: bool,
+  /// Image of a custom emoji. Load it with `Core::fetch`.
+  #[serde(default)]
+  pub image_url: Option<String>,
+  /// Custom emoji uuid, when this reaction is not Unicode.
+  #[serde(default)]
+  pub custom_uuid: Option<String>,
+  /// Custom emoji read token, sent back with React and `LoadReactors`.
+  #[serde(default)]
+  pub custom_token: Option<String>,
 }
 
 /// Quoted parent of a message.
@@ -636,7 +652,8 @@ impl Message {
         | SpanKind::Code
         | SpanKind::CodeBlock
         | SpanKind::Link(_)
-        | SpanKind::ListItem => false,
+        | SpanKind::ListItem
+        | SpanKind::CustomEmoji { .. } => false,
       })
   }
 }

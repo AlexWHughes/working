@@ -180,6 +180,8 @@ impl Engine {
     add: bool,
   ) -> impl Future<Output = Result<()>> + Send + 'static {
     let engine = Arc::clone(self);
+    let held = self.held_reaction(&group, &message_id, &emoji);
+    let wire = wire_emoji(&emoji, held.as_ref());
     let me = (!self.readonly).then(|| {
       let me = self.me_id();
       self.apply_reaction(&group, &message_id, &emoji, &me, add);
@@ -190,7 +192,7 @@ impl Engine {
       let request = proto::UpdateReactionRequest {
         request_header: Some(request_header()),
         message_id: Some(wire_message_id(&group, topic_id, message_id.clone())),
-        emoji: Some(wire_emoji(&emoji)),
+        emoji: Some(wire),
         option: Some(
           (if add {
             proto::ReactionOption::Add
@@ -205,6 +207,9 @@ impl Engine {
         .await;
       if result.is_err() {
         engine.apply_reaction(&group, &message_id, &emoji, &me, !add);
+        if let Some(held) = held.as_ref() {
+          engine.restore_custom_reaction(&group, &message_id, held);
+        }
       }
       result.map(|_| ())
     }

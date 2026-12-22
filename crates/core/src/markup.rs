@@ -223,7 +223,7 @@ const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
     SpanKind::CodeBlock => Some(("```\n", "\n```")),
     SpanKind::ListItem => Some(("- ", "")),
     SpanKind::Link(_) => Some(("[", "](")),
-    SpanKind::Underline | SpanKind::Mention(_) | SpanKind::MentionAll => None,
+    SpanKind::Underline | SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => None,
   }
 }
 
@@ -718,7 +718,7 @@ const fn rank(kind: &SpanKind) -> u8 {
     SpanKind::Code => 4,
     SpanKind::CodeBlock => 5,
     SpanKind::ListItem => 6,
-    SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => 7,
+    SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => 7,
   }
 }
 

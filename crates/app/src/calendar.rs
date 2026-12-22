@@ -321,7 +321,7 @@ impl CalendarView {
     self.go_to(today(), cx);
   }
 
-  fn toggle_calendar(id: &str, cx: &mut App) {
+  pub(crate) fn toggle_calendar(id: &str, cx: &mut App) {
     Settings::update(cx, |settings| {
       if let Some(index) = settings.calendar_hidden.iter().position(|held| held == id) {
         settings.calendar_hidden.remove(index);

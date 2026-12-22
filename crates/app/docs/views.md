@@ -33,6 +33,7 @@
 
 - Talks to the core only through `CreateMeeting`, `StartMeet`, `CreateChat`, `LoadEvents`; state in `Store::meet`.
 - Its day's events are a range of their own, apart from `Store::calendar`'s, so each view takes only answers for its range.
+- Calendars in the toolbar picks which calendars feed the meetings list. The hide list is `Settings::calendar_hidden`, shared with the Calendar view.
 - A call to someone without a chat makes the chat first: `OpenChat` then posts the meeting in it instead of opening it; the call is done once the meeting card shows there.
 - Button dispatches `OpenMeet` (`Cmd+3`).
 

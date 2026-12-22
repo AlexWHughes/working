@@ -60,7 +60,7 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
       "properties": {
         "conversation": { "type": "string", "description": "The conversation's id (dm/… or space/…) or name." },
         "message": { "type": "string", "description": MESSAGE },
-        "emoji": { "type": "string", "description": "Only this emoji, such as 👍. Leave out for every emoji on the message." }
+        "emoji": { "type": "string", "description": "Only this emoji, such as 👍, or a custom emoji's shortcode as read_conversation shows it, such as :launch-party:. Leave out for every emoji on the message." }
       },
       "required": ["conversation", "message"],
       "additionalProperties": false
@@ -115,7 +115,7 @@ Everyone in the conversation sees it.",
         "properties": {
           "conversation": { "type": "string", "description": CONVERSATION },
           "message": { "type": "string", "description": MESSAGE },
-          "emoji": { "type": "string", "description": "The emoji itself, such as 👍, ❤️ or 😂, not its name." },
+          "emoji": { "type": "string", "description": "The emoji itself, such as 👍, ❤️ or 😂, not its name. A custom emoji is its shortcode, as read_conversation shows it, such as :launch-party:." },
           "remove": { "type": "boolean", "description": "Take the user's reaction back instead. Default false." }
         },
         "required": ["conversation", "message", "emoji"],
@@ -402,12 +402,25 @@ fn own(message: &Message, me: &str, what: &str) -> Result<(), String> {
 /// The emoji itself, not its name: `👍`, never `thumbsup` or `:+1:`.
 fn emoji_of(text: &str) -> Result<&str, String> {
   let emoji = text.trim();
+  if custom_shortcode(emoji) {
+    return Ok(emoji);
+  }
   if emoji.is_empty() || emoji.chars().any(|c| c.is_ascii_alphabetic() || c == ':' || c.is_whitespace()) {
     return Err(format!(
-      "Nothing was changed: \"{text}\" is not an emoji. Pass the emoji itself, such as 👍 or ❤️, not its name."
+      "Nothing was changed: \"{text}\" is not an emoji. Pass the emoji itself, such as 👍 or ❤️, not its name. A custom emoji is its shortcode, such as :launch-party:."
     ));
   }
   Ok(emoji)
+}
+
+/// A custom emoji's shortcode, as Chat writes it: `:launch-party:`.
+fn custom_shortcode(emoji: &str) -> bool {
+  let Some(inner) = emoji.strip_prefix(':').and_then(|rest| rest.strip_suffix(':')) else {
+    return false;
+  };
+  !inner.is_empty()
+    && inner.chars().any(|c| c.is_ascii_alphabetic())
+    && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// The mentions of `text` in `group`; the members are asked for only when the text can hold one.
@@ -789,7 +802,8 @@ mod tests {
   fn an_emoji_is_the_character_not_its_name() {
     assert_eq!(emoji_of(" 👍 "), Ok("👍"));
     assert_eq!(emoji_of("❤️"), Ok("❤️"));
-    for name in ["thumbsup", ":+1:", "", "👍 ❤️"] {
+    assert_eq!(emoji_of(" :launch-party: "), Ok(":launch-party:"));
+    for name in ["thumbsup", ":+1:", "", "👍 ❤️", ":"] {
       assert!(emoji_of(name).is_err(), "{name}");
     }
   }

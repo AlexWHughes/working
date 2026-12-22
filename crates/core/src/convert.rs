@@ -407,12 +407,96 @@ fn person(profile: Option<&proto::User>, users: &Users) -> (String, String, Opti
 }
 
 fn sender(message: &proto::Message, users: &Users) -> (String, String, Option<String>) {
-  person(message.creator.as_ref(), users)
+  let (id, name, avatar) = person(message.creator.as_ref(), users);
+  named_app(message.app_profile.as_ref(), id, name, avatar)
+}
+
+/// A webhook (or another app that names the post) shows `app_profile`, not the generic bot on `creator`.
+fn named_app(
+  profile: Option<&proto::AppProfile>,
+  id: String,
+  name: String,
+  avatar: Option<String>,
+) -> (String, String, Option<String>) {
+  let Some(profile) = profile else {
+    return (id, name, avatar);
+  };
+  let name = profile
+    .displayname
+    .as_deref()
+    .filter(|name| !name.is_empty())
+    .map_or(name, str::to_string);
+  let avatar = profile.avatar_url.as_deref().and_then(absolute).or(avatar);
+  (id, name, avatar)
+}
+
+fn shown_name(profile: Option<&proto::User>, users: &Users) -> Option<String> {
+  let (_, name, _) = person(profile, users);
+  (!name.is_empty()).then_some(name)
+}
+
+fn names_list(names: &[String]) -> String {
+  match names {
+    [] => String::new(),
+    [one] => one.clone(),
+    [first, second] => format!("{first} and {second}"),
+    _ => {
+      let Some((last, rest)) = names.split_last() else {
+        return String::new();
+      };
+      format!("{}, and {last}", rest.join(", "))
+    },
+  }
+}
+
+/// The line Google Chat shows for a membership change, from its annotation. `None` when the annotation cannot
+/// name anyone, so the server's own `text_body` stays.
+fn membership_text(message: &proto::Message, users: &Users) -> Option<String> {
+  use proto::membership_changed_metadata::Type;
+  let meta = message.annotations.iter().find_map(|annotation| {
+    annotation.membership_changed.as_ref().or_else(|| {
+      (annotation.r#type == Some(proto::AnnotationType::MembershipChanged as i32))
+        .then_some(annotation.membership_changed.as_ref())
+        .flatten()
+    })
+  })?;
+  let initiator = shown_name(meta.initiator_profile.as_ref(), users);
+  let affected: Vec<String> = meta
+    .affected_member_profiles
+    .iter()
+    .filter_map(|member| shown_name(member.user.as_ref(), users))
+    .collect();
+  let people = names_list(&affected);
+  let was = if affected.len() == 1 { "was" } else { "were" };
+  match meta.r#type.and_then(|value| Type::try_from(value).ok()) {
+    Some(Type::Invited) if !people.is_empty() => Some(match initiator {
+      Some(who) => format!("{who} invited {people}"),
+      None => format!("{people} {was} invited"),
+    }),
+    Some(Type::Added | Type::BotAdded) if !people.is_empty() => Some(match initiator {
+      Some(who) => format!("{who} added {people}"),
+      None => format!("{people} {was} added"),
+    }),
+    Some(Type::Joined) if !people.is_empty() => Some(format!("{people} joined")),
+    Some(Type::Left) if !people.is_empty() => Some(format!("{people} left")),
+    Some(Type::Removed | Type::BotRemoved | Type::KickedDueToOtrConflict) if !people.is_empty() => {
+      Some(match initiator {
+        Some(who) => format!("{who} removed {people}"),
+        None => format!("{people} {was} removed"),
+      })
+    },
+    _ => None,
+  }
 }
 
 pub fn snippet(message: &proto::Message, users: &Users) -> Option<Snippet> {
   let (sender_id, sender_name, _) = sender(message, users);
-  let text = match message.text_body.as_deref() {
+  let membership = membership_text(message, users);
+  let body = message.text_body.as_deref().map(|text| {
+    let (spans, _) = annotations(text, &message.annotations);
+    show_custom_emoji(text, spans).0
+  });
+  let text = match membership.as_deref().or(body.as_deref()) {
     Some(text) if !text.trim().is_empty() => text.split_whitespace().collect::<Vec<_>>().join(" "),
     _ if message
       .annotations
@@ -610,7 +694,7 @@ pub fn format_annotations(text: &str, spans: &[Span]) -> Vec<proto::Annotation> 
         }),
         ..Default::default()
       },
-      SpanKind::Mention(_) | SpanKind::MentionAll => return None,
+      SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => return None,
     };
     let range = match span.kind {
       SpanKind::CodeBlock if text.get(span.range.end..).is_some_and(|rest| rest.starts_with('\n')) => {
@@ -814,6 +898,21 @@ fn annotations(text: &str, annotations: &[proto::Annotation]) -> (Vec<Span>, Vec
           width: positive(drive.thumbnail_width),
           height: positive(drive.thumbnail_height),
         });
+      },
+      Some(Type::CustomEmoji) => {
+        let Some(emoji) = annotation
+          .custom_emoji_metadata
+          .as_ref()
+          .and_then(|meta| meta.custom_emoji.as_ref())
+        else {
+          continue;
+        };
+        let url = custom_emoji_url(emoji).unwrap_or_default();
+        let shortcode = emoji.shortcode.clone().unwrap_or_default();
+        if url.is_empty() && shortcode.is_empty() {
+          continue;
+        }
+        span(SpanKind::CustomEmoji { url, shortcode });
       },
       Some(Type::VideoCall) => {
         let space = annotation
@@ -1084,19 +1183,13 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
       "Message deleted"
     }
   });
-  let text = tombstone.map_or_else(|| message.text_body.clone().unwrap_or_default(), str::to_string);
+  let text = tombstone.map_or_else(
+    || membership_text(message, users).unwrap_or_else(|| message.text_body.clone().unwrap_or_default()),
+    str::to_string,
+  );
   let (spans, attachments) = annotations(&text, &message.annotations);
-  let reactions = message
-    .reactions
-    .iter()
-    .filter_map(|reaction| {
-      Some(Reaction {
-        emoji: emoji_text(reaction.emoji.as_ref()?)?,
-        count: reaction.count.unwrap_or(0).max(0) as u32,
-        mine: reaction.current_user_participated.unwrap_or(false),
-      })
-    })
-    .collect();
+  let (text, spans) = show_custom_emoji(&text, spans);
+  let reactions = message.reactions.iter().filter_map(reaction_from).collect();
   let cards: Vec<Card> = message
     .attachments
     .iter()
@@ -1111,15 +1204,21 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
   };
   let quote = message.quoted_message_metadata.as_ref().map(|quoted| Quote {
     sender_name: quoted
-      .creator_profile
+      .app_profile
       .as_ref()
-      .and_then(|profile| profile.name.clone())
+      .and_then(|profile| profile.displayname.clone())
+      .filter(|name| !name.is_empty())
+      .or_else(|| quoted.creator_profile.as_ref().and_then(|profile| profile.name.clone()))
       .or_else(|| {
         let id = quoted.creator_id.as_ref()?.id.as_ref()?;
         users.get(id).map(|user| user.name.clone())
       })
       .unwrap_or_default(),
-    text: quoted.text_body.clone().unwrap_or_default(),
+    text: {
+      let raw = quoted.text_body.clone().unwrap_or_default();
+      let (spans, _) = annotations(&raw, &quoted.annotations);
+      show_custom_emoji(&raw, spans).0
+    },
     // A forward (quote type 2) names the conversation it comes from, the same one too.
     forwarded_from: forward(quoted).then(|| {
       quoted
@@ -1177,6 +1276,112 @@ pub fn emoji_text(emoji: &proto::Emoji) -> Option<String> {
   }
   let custom = emoji.custom_emoji.as_ref()?;
   custom.shortcode.clone().filter(|code| !code.is_empty())
+}
+
+fn reaction_from(reaction: &proto::Reaction) -> Option<Reaction> {
+  let emoji = reaction.emoji.as_ref()?;
+  let custom = emoji.custom_emoji.as_ref();
+  Some(Reaction {
+    emoji: emoji_text(emoji)?,
+    count: reaction.count.unwrap_or(0).max(0) as u32,
+    mine: reaction.current_user_participated.unwrap_or(false),
+    image_url: custom.and_then(custom_emoji_url),
+    custom_uuid: custom.and_then(|custom| custom.uuid.clone()).filter(|uuid| !uuid.is_empty()),
+    custom_token: custom
+      .and_then(|custom| custom.read_token.clone())
+      .filter(|token| !token.is_empty()),
+  })
+}
+
+/// Image URL of a custom emoji: its short-lived URL when the wire has one, else the Chat image endpoint the web
+/// client builds from `read_token` (`/api/get_custom_emoji_image?custom_emoji_read_token=`).
+pub fn custom_emoji_url(emoji: &proto::CustomEmoji) -> Option<String> {
+  if let Some(url) = emoji.ephemeral_url.as_deref().and_then(absolute) {
+    return Some(url);
+  }
+  let token = emoji.read_token.as_deref().filter(|token| !token.is_empty())?;
+  Some(format!(
+    "https://chat.google.com/api/get_custom_emoji_image?custom_emoji_read_token={}&sz=s64",
+    urlencoding::encode(token)
+  ))
+}
+
+/// Puts each custom emoji's shortcode in place of the placeholder the wire leaves in `text`, and moves the other
+/// spans onto the new text.
+fn show_custom_emoji(text: &str, mut spans: Vec<Span>) -> (String, Vec<Span>) {
+  let mut customs: Vec<(Range<usize>, String, String)> = spans
+    .iter()
+    .filter_map(|span| match &span.kind {
+      SpanKind::CustomEmoji { url, shortcode } if !span.range.is_empty() && text.get(span.range.clone()).is_some() => {
+        Some((span.range.clone(), url.clone(), shortcode.clone()))
+      },
+      _ => None,
+    })
+    .collect();
+  if customs.is_empty() {
+    return (text.to_string(), spans);
+  }
+  customs.sort_by_key(|(range, _, _)| range.start);
+  let mut shown = String::new();
+  let mut pos = 0;
+  let mut placed = Vec::new();
+  for (range, url, shortcode) in &customs {
+    if range.start < pos {
+      continue;
+    }
+    shown.push_str(&text[pos..range.start]);
+    let start = shown.len();
+    let written = if shortcode.is_empty() {
+      text[range.clone()].to_string()
+    } else {
+      shortcode.clone()
+    };
+    shown.push_str(&written);
+    if !url.is_empty() {
+      placed.push(Span {
+        range: start..shown.len(),
+        kind: SpanKind::CustomEmoji { url: url.clone(), shortcode: written },
+      });
+    }
+    pos = range.end;
+  }
+  shown.push_str(&text[pos..]);
+  spans.retain(|span| !matches!(span.kind, SpanKind::CustomEmoji { .. }));
+  for span in &mut spans {
+    span.range = map_custom_range(&span.range, &customs);
+  }
+  spans.extend(placed);
+  (shown, spans)
+}
+
+fn map_custom_range(range: &Range<usize>, customs: &[(Range<usize>, String, String)]) -> Range<usize> {
+  map_custom_offset(range.start, customs, false)..map_custom_offset(range.end, customs, true)
+}
+
+fn map_custom_offset(offset: usize, customs: &[(Range<usize>, String, String)], end: bool) -> usize {
+  let mut add = 0usize;
+  let mut sub = 0usize;
+  let shift = |value: usize, add: usize, sub: usize| value.saturating_add(add).saturating_sub(sub);
+  for (range, _, shortcode) in customs {
+    let written = if shortcode.is_empty() {
+      range.len()
+    } else {
+      shortcode.len()
+    };
+    if offset >= range.end {
+      if written >= range.len() {
+        add += written - range.len();
+      } else {
+        sub += range.len() - written;
+      }
+    } else if offset > range.start || (!end && offset == range.start) {
+      let start = shift(range.start, add, sub);
+      return if end { start + written } else { start };
+    } else {
+      break;
+    }
+  }
+  shift(offset, add, sub)
 }
 
 #[cfg(test)]
@@ -1520,6 +1725,97 @@ mod tests {
     assert_eq!((reply.id.as_str(), reply.topic()), ("message-2", "topic-1"));
   }
 
+  fn wire_message() -> proto::Message {
+    proto::Message {
+      id: Some(proto::MessageId {
+        parent_id: Some(proto::MessageParentId {
+          topic_id: Some(proto::TopicId {
+            group_id: Some(proto_group_id(&GroupId::Space("s".into()))),
+            topic_id: Some("topic-1".into()),
+          }),
+        }),
+        message_id: Some("message-1".into()),
+      }),
+      message_type: Some(proto::message::MessageType::SystemMessage as i32),
+      ..Default::default()
+    }
+  }
+
+  fn named_user(id: &str, name: &str) -> proto::User {
+    proto::User {
+      user_id: Some(proto::UserId {
+        id: Some(id.into()),
+        ..Default::default()
+      }),
+      name: Some(name.into()),
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn a_membership_change_names_who_was_added() {
+    let mut wire = wire_message();
+    wire.text_body = Some("Updated room membership.".into());
+    wire.annotations = vec![proto::Annotation {
+      r#type: Some(proto::AnnotationType::MembershipChanged as i32),
+      membership_changed: Some(proto::MembershipChangedMetadata {
+        r#type: Some(proto::membership_changed_metadata::Type::Added as i32),
+        initiator_profile: Some(named_user("u1", "Jordan Park")),
+        affected_member_profiles: vec![proto::Member {
+          user: Some(named_user("u2", "Riley Brooks")),
+          ..Default::default()
+        }],
+        ..Default::default()
+      }),
+      ..Default::default()
+    }];
+    let shown = message(&wire, &Users::default()).expect("the line");
+    assert!(shown.system);
+    assert_eq!(shown.text, "Jordan Park added Riley Brooks");
+  }
+
+  #[test]
+  fn a_membership_change_names_who_was_removed() {
+    let mut wire = wire_message();
+    wire.text_body = Some("Updated room membership.".into());
+    wire.annotations = vec![proto::Annotation {
+      r#type: Some(proto::AnnotationType::MembershipChanged as i32),
+      membership_changed: Some(proto::MembershipChangedMetadata {
+        r#type: Some(proto::membership_changed_metadata::Type::Removed as i32),
+        initiator_profile: Some(named_user("u1", "Jordan Park")),
+        affected_member_profiles: vec![
+          proto::Member {
+            user: Some(named_user("u2", "Riley Brooks")),
+            ..Default::default()
+          },
+          proto::Member {
+            user: Some(named_user("u3", "Sam Okafor")),
+            ..Default::default()
+          },
+        ],
+        ..Default::default()
+      }),
+      ..Default::default()
+    }];
+    let shown = message(&wire, &Users::default()).expect("the line");
+    assert_eq!(shown.text, "Jordan Park removed Riley Brooks and Sam Okafor");
+  }
+
+  #[test]
+  fn a_webhook_message_uses_the_assigned_name() {
+    let mut wire = wire_message();
+    wire.message_type = Some(proto::message::MessageType::UserMessage as i32);
+    wire.creator = Some(named_user("bot", "Webhook Bot"));
+    wire.text_body = Some("Build 1842 is green.".into());
+    wire.app_profile = Some(proto::AppProfile {
+      displayname: Some("Launch alerts".into()),
+      avatar_url: Some("https://example.com/alerts.png".into()),
+    });
+    let shown = message(&wire, &Users::default()).expect("the message");
+    assert_eq!(shown.sender_name, "Launch alerts");
+    assert_eq!(shown.sender_avatar.as_deref(), Some("https://example.com/alerts.png"));
+  }
+
   #[test]
   fn a_deleted_message_is_a_line_of_the_conversation() {
     use proto::message::TombstoneMetadata;
@@ -1782,6 +2078,120 @@ mod tests {
       Some(":ship:")
     );
     assert_eq!(emoji_text(&proto::Emoji::default()), None);
+  }
+
+  #[test]
+  fn a_custom_emoji_shows_its_shortcode_and_image() {
+    let mut wire = wire_message();
+    wire.text_body = Some("\u{FFFD} ship it".into());
+    wire.annotations = vec![proto::Annotation {
+      r#type: Some(proto::AnnotationType::CustomEmoji as i32),
+      start_index: Some(0),
+      length: Some(1),
+      custom_emoji_metadata: Some(proto::CustomEmojiMetadata {
+        custom_emoji: Some(proto::CustomEmoji {
+          uuid: Some("emoji-1".into()),
+          shortcode: Some(":launch-party:".into()),
+          read_token: Some("token-1".into()),
+          ..Default::default()
+        }),
+      }),
+      ..Default::default()
+    }];
+    wire.reactions = vec![proto::Reaction {
+      emoji: Some(proto::Emoji {
+        custom_emoji: Some(proto::CustomEmoji {
+          uuid: Some("emoji-1".into()),
+          shortcode: Some(":launch-party:".into()),
+          read_token: Some("token-1".into()),
+          ..Default::default()
+        }),
+        ..Default::default()
+      }),
+      count: Some(2),
+      current_user_participated: Some(true),
+      ..Default::default()
+    }];
+    let shown = message(&wire, &Users::default()).expect("the message");
+    assert_eq!(shown.text, ":launch-party: ship it");
+    assert_eq!(
+      shown.spans,
+      [Span {
+        range: 0..":launch-party:".len(),
+        kind: SpanKind::CustomEmoji {
+          url: "https://chat.google.com/api/get_custom_emoji_image?custom_emoji_read_token=token-1&sz=s64".into(),
+          shortcode: ":launch-party:".into(),
+        },
+      }]
+    );
+    assert_eq!(shown.reactions[0].emoji, ":launch-party:");
+    assert_eq!(
+      shown.reactions[0].image_url.as_deref(),
+      Some("https://chat.google.com/api/get_custom_emoji_image?custom_emoji_read_token=token-1&sz=s64")
+    );
+    assert_eq!(shown.reactions[0].custom_uuid.as_deref(), Some("emoji-1"));
+  }
+
+  #[test]
+  fn a_custom_emoji_without_an_image_still_shows_its_shortcode() {
+    let mut wire = wire_message();
+    wire.text_body = Some("\u{FFFD} ship it".into());
+    wire.annotations = vec![proto::Annotation {
+      r#type: Some(proto::AnnotationType::CustomEmoji as i32),
+      start_index: Some(0),
+      length: Some(1),
+      custom_emoji_metadata: Some(proto::CustomEmojiMetadata {
+        custom_emoji: Some(proto::CustomEmoji {
+          shortcode: Some(":launch-party:".into()),
+          ..Default::default()
+        }),
+      }),
+      ..Default::default()
+    }];
+    let shown = message(&wire, &Users::default()).expect("the message");
+    assert_eq!(shown.text, ":launch-party: ship it");
+    assert_eq!(shown.spans, [] as [Span; 0]);
+  }
+
+  #[test]
+  fn a_span_after_a_custom_emoji_keeps_its_place() {
+    let mut wire = wire_message();
+    wire.text_body = Some("\u{FFFD}go".into());
+    wire.annotations = vec![
+      proto::Annotation {
+        r#type: Some(proto::AnnotationType::CustomEmoji as i32),
+        start_index: Some(0),
+        length: Some(1),
+        custom_emoji_metadata: Some(proto::CustomEmojiMetadata {
+          custom_emoji: Some(proto::CustomEmoji {
+            shortcode: Some(":launch-party:".into()),
+            read_token: Some("token-1".into()),
+            ..Default::default()
+          }),
+        }),
+        ..Default::default()
+      },
+      proto::Annotation {
+        r#type: Some(proto::AnnotationType::FormatData as i32),
+        start_index: Some(1),
+        length: Some(2),
+        format_metadata: Some(proto::FormatMetadata {
+          format_type: Some(proto::format_metadata::FormatType::Bold as i32),
+          ..Default::default()
+        }),
+        ..Default::default()
+      },
+    ];
+    let shown = message(&wire, &Users::default()).expect("the message");
+    assert_eq!(shown.text, ":launch-party:go");
+    assert_eq!(
+      shown
+        .spans
+        .iter()
+        .find(|span| span.kind == SpanKind::Bold)
+        .map(|span| span.range.clone()),
+      Some(":launch-party:".len()..shown.text.len())
+    );
   }
 
   #[test]

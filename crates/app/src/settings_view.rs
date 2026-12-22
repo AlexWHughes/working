@@ -39,6 +39,8 @@ pub const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.se
 const MICROPHONE_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 #[cfg(target_os = "macos")]
 const NOTIFICATIONS_PANE: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+#[cfg(target_os = "macos")]
+const BLUETOOTH_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth";
 /// How long typing in the rewrite instructions pauses before they are saved.
 const INSTRUCTION_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// The first item of Rewrite's Model and Effort selects: no flag is passed and the tool picks.
@@ -182,6 +184,7 @@ impl Access {
 struct Allowed {
   camera: Status,
   microphone: Status,
+  bluetooth: Status,
   notifications: Option<Status>,
 }
 
@@ -455,6 +458,7 @@ impl SettingsView {
     Allowed {
       camera: permissions::camera(),
       microphone: permissions::microphone(),
+      bluetooth: permissions::bluetooth(),
       notifications: None,
     }
   }
@@ -1582,7 +1586,12 @@ impl SettingsView {
 
   #[cfg(target_os = "macos")]
   fn permissions(&self) -> Div {
-    let Allowed { camera, microphone, notifications } = self.allowed;
+    let Allowed {
+      camera,
+      microphone,
+      bluetooth,
+      notifications,
+    } = self.allowed;
     Self::group(
       "macOS permissions",
       Self::card()
@@ -1606,6 +1615,17 @@ impl SettingsView {
           move |cx: &mut App| match microphone {
             Status::NotAsked => permissions::request_microphone(),
             _ => cx.open_url(MICROPHONE_PANE),
+          },
+        ))
+        .child(Self::permission(
+          "bluetooth",
+          "Bluetooth",
+          "A passkey on another device, at Google sign-in.",
+          Some(bluetooth),
+          false,
+          move |cx: &mut App| match bluetooth {
+            Status::NotAsked => permissions::request_bluetooth(),
+            _ => cx.open_url(BLUETOOTH_PANE),
           },
         ))
         .child(Self::permission(

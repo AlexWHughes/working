@@ -510,7 +510,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .text_center()
-          .child(plain_text(row, &prepared, ctx)),
+          .child(plain_text(row, &prepared, ctx, cx)),
       )
       .into_any_element();
   }
@@ -633,7 +633,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
       ));
     }
     if has_text {
-      bubble = bubble.child(rich_text(row, &prepared, ctx));
+      bubble = bubble.child(rich_text(row, &prepared, ctx, cx));
       if msg.edited {
         bubble = bubble.child(div().text_size(FONT_XS).text_color(rgb(MUTED)).child("(edited)"));
       }
@@ -725,7 +725,7 @@ fn push_extras(
     body.push(card_view(card, msg, ctx, cx, i));
   }
   if !msg.reactions.is_empty() {
-    body.push(reactions_view(msg, &row.id, ctx));
+    body.push(reactions_view(msg, &row.id, ctx, cx));
   }
   if msg.failed {
     body.push(
@@ -904,7 +904,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
               .flex_1()
               .min_w_0()
               .text_color(rgb(MUTED))
-              .child(plain_text(row, &prepared, ctx)),
+              .child(plain_text(row, &prepared, ctx, cx)),
           ),
       )
       .into_any_element();
@@ -970,7 +970,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
         ));
     }
     if has_text {
-      let rich = rich_text(row, &prepared, ctx);
+      let rich = rich_text(row, &prepared, ctx, cx);
       // The mark has a line of its own under the text, which keeps the text free to wrap at the column's edge.
       text = text.child(rich);
       if msg.edited {
@@ -1551,11 +1551,11 @@ fn blocks(text: &str, spans: &[Span]) -> Vec<Block> {
 }
 
 /// The message's text, block under block.
-fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
+fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let mut column = v_flex().gap_1().items_start().min_w_0();
   for block in &prepared.blocks {
     column = match block {
-      Block::Text(segment) => column.child(segment.draw(row, ctx)),
+      Block::Text(segment) => column.child(segment.draw(row, ctx, cx)),
       // The bullet hangs in the row's padding rather than sitting beside the text in a flex row: a flex row measures
       // its text unwrapped, so under a parent as wide as its content a long item ran past the edge instead of wrapping.
       Block::Item(segment) => column.child(
@@ -1563,7 +1563,7 @@ fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
           .relative()
           .pl_6()
           .child(div().absolute().left_2().child("•"))
-          .child(segment.draw(row, ctx)),
+          .child(segment.draw(row, ctx, cx)),
       ),
       Block::Code(code) => column.child(
         div()
@@ -1581,9 +1581,9 @@ fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
 }
 
 /// A line of the conversation itself: its text, with nothing but the find bar's hits on it.
-fn plain_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
+fn plain_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx, cx: &App) -> AnyElement {
   match prepared.blocks.first() {
-    Some(Block::Text(segment)) => segment.draw(row, ctx),
+    Some(Block::Text(segment)) => segment.draw(row, ctx, cx),
     _ => StyledText::new(SharedString::default()).into_any_element(),
   }
 }
@@ -1607,6 +1607,8 @@ struct Segment {
   /// Where in `shown` the links and mentions are, and what a click on each opens.
   links: Vec<Range<usize>>,
   targets: Rc<[Target]>,
+  /// Custom emoji in `shown`: range, image URL, shortcode.
+  custom: Vec<(Range<usize>, String, String)>,
 }
 
 impl Segment {
@@ -1672,7 +1674,7 @@ impl Segment {
             style.color = Some(rgb(ACCENT).into());
             style.background_color = Some(rgb(ACCENT_BG).into());
           },
-          SpanKind::CodeBlock | SpanKind::ListItem => {},
+          SpanKind::CodeBlock | SpanKind::ListItem | SpanKind::CustomEmoji { .. } => {},
         }
       }
       if touched {
@@ -1700,6 +1702,13 @@ impl Segment {
     let shown = pad_at(slice, &marks);
     let (highlights, fonts) = laid_out(&shown, &marks, compact_highlights(slice, styles.clone()), &code);
     let links = links.iter().map(|range| remap(range, &marks)).collect();
+    let custom = clipped
+      .iter()
+      .filter_map(|(range, kind)| match kind {
+        SpanKind::CustomEmoji { url, shortcode } => Some((remap(range, &marks), url.clone(), shortcode.clone())),
+        _ => None,
+      })
+      .collect();
     Self {
       n,
       range: seg,
@@ -1711,32 +1720,97 @@ impl Segment {
       fonts,
       links,
       targets: targets.into(),
+      custom,
     }
   }
 
   /// The segment as an element, with the find bar's hits in the message (`ctx.find`) laid over its styles.
-  fn draw(&self, row: &Row, ctx: &MsgCtx) -> AnyElement {
+  fn draw(&self, row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
+    if !self.custom.is_empty() {
+      return self.draw_custom(row, ctx, cx);
+    }
+    self.styled(row, ctx, 0..self.shown.len(), self.links.clone(), self.targets.clone())
+  }
+
+  fn draw_custom(&self, row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
+    let mut line = h_flex().flex_wrap().items_center();
+    let mut pos = 0;
+    let mut piece = 0;
+    for (range, url, shortcode) in &self.custom {
+      if range.start > pos {
+        line = line.child(self.piece(row, ctx, pos..range.start, piece));
+        piece += 1;
+      }
+      line = line.child(custom_emoji(ctx, url, shortcode, cx));
+      pos = range.end;
+    }
+    if pos < self.shown.len() {
+      line = line.child(self.piece(row, ctx, pos..self.shown.len(), piece));
+    }
+    line.into_any_element()
+  }
+
+  fn piece(&self, row: &Row, ctx: &MsgCtx, range: Range<usize>, piece: usize) -> AnyElement {
+    let links: Vec<Range<usize>> = self
+      .links
+      .iter()
+      .filter(|link| link.start >= range.start && link.end <= range.end)
+      .map(|link| (link.start - range.start)..(link.end - range.start))
+      .collect();
+    let targets: Vec<Target> = self
+      .links
+      .iter()
+      .enumerate()
+      .filter(|(_, link)| link.start >= range.start && link.end <= range.end)
+      .filter_map(|(ix, _)| self.targets.get(ix).cloned())
+      .collect();
+    self.styled_range(row, ctx, range, links, targets.into(), piece)
+  }
+
+  fn styled(
+    &self,
+    row: &Row,
+    ctx: &MsgCtx,
+    range: Range<usize>,
+    links: Vec<Range<usize>>,
+    targets: Rc<[Target]>,
+  ) -> AnyElement {
+    self.styled_range(row, ctx, range, links, targets, 0)
+  }
+
+  fn styled_range(
+    &self,
+    row: &Row,
+    ctx: &MsgCtx,
+    range: Range<usize>,
+    links: Vec<Range<usize>>,
+    targets: Rc<[Target]>,
+    piece: usize,
+  ) -> AnyElement {
+    let text = self.shown.get(range.clone()).unwrap_or_default();
     let found = find_highlights(&self.range, ctx.find, ctx.find_hit.as_ref());
-    let styled = StyledText::new(self.shown.clone());
+    let styled = StyledText::new(SharedString::from(text.to_string()));
     let styled = if found.is_empty() {
       styled
-        .with_highlights(self.highlights.iter().cloned())
-        .with_font_family_overrides(self.fonts.iter().cloned())
+        .with_highlights(clip_runs(&self.highlights, &range))
+        .with_font_family_overrides(clip_runs(&self.fonts, &range))
     } else {
       let slice = row.msg.text.get(self.range.clone()).unwrap_or_default();
       let mut highlights = found;
       highlights.extend(self.styles.iter().cloned());
       let (highlights, fonts) = laid_out(&self.shown, &self.marks, compact_highlights(slice, highlights), &self.code);
-      styled.with_highlights(highlights).with_font_family_overrides(fonts)
+      styled
+        .with_highlights(clip_runs(&highlights, &range))
+        .with_font_family_overrides(clip_runs(&fonts, &range))
     };
-    if self.links.is_empty() {
+    if links.is_empty() {
       return styled.into_any_element();
     }
-    let (open_person, targets) = (ctx.open_person.clone(), self.targets.clone());
-    InteractiveText::new((row.id.clone(), PART_TEXT + self.n), styled)
+    let (open_person, targets) = (ctx.open_person.clone(), targets);
+    InteractiveText::new((row.id.clone(), PART_TEXT + self.n * 16 + piece), styled)
       // Runs before the bubble's click, its listener being added after the bubble's: stopping here keeps a click on a
       // link or a mention from also opening the text panel.
-      .on_click(self.links.clone(), move |ix, window, cx| {
+      .on_click(links, move |ix, window, cx| {
         cx.stop_propagation();
         match targets.get(ix) {
           Some(Target::Url(url)) => cx.open_url(url),
@@ -1745,6 +1819,29 @@ impl Segment {
         }
       })
       .into_any_element()
+  }
+}
+
+fn clip_runs<T: Clone>(runs: &[(Range<usize>, T)], range: &Range<usize>) -> Vec<(Range<usize>, T)> {
+  runs
+    .iter()
+    .filter_map(|(held, value)| {
+      let start = held.start.max(range.start);
+      let end = held.end.min(range.end);
+      (start < end).then(|| ((start - range.start)..(end - range.start), value.clone()))
+    })
+    .collect()
+}
+
+/// A custom emoji in a message: its image when it has arrived, else its shortcode.
+fn custom_emoji(ctx: &MsgCtx, url: &str, shortcode: &str, cx: &App) -> AnyElement {
+  match ctx.images.get(url, 64, cx) {
+    Some(image) => img(image).size(px(20.)).into_any_element(),
+    None => div()
+      .text_size(FONT_SM)
+      .text_color(rgb(MUTED))
+      .child(shortcode.to_string())
+      .into_any_element(),
   }
 }
 
@@ -1770,6 +1867,7 @@ fn laid_out(
 }
 
 /// What clicking a span of message text opens.
+#[derive(Clone)]
 enum Target {
   Url(String),
   Person(String),
@@ -2429,13 +2527,14 @@ impl Reactors {
 }
 
 /// The reactions under a message. Hovering one asks who reacted with it, once, and shows them in its tooltip.
-fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyElement {
+fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let mut row = h_flex().flex_wrap().gap_1();
   for (i, reaction) in msg.reactions.iter().enumerate() {
     let (core, target) = (ctx.core.clone(), msg.clone());
     let (asker, core_asks, hovered) = (ctx.reactors.clone(), ctx.core.clone(), msg.clone());
     let (reactors, images, message_id) = (ctx.reactors.clone(), ctx.images.clone(), msg.id.clone());
     let emoji = SharedString::from(reaction.emoji.clone());
+    let image_url = reaction.image_url.clone();
     row = row.child(
       h_flex()
         .id((id.clone(), PART_REACTION + i))
@@ -2455,11 +2554,18 @@ fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyEle
           }
         })
         .tooltip({
-          let emoji = emoji.clone();
           move |window, cx| {
-            let (reactors, images, message_id, emoji) =
-              (reactors.clone(), images.clone(), message_id.clone(), emoji.clone());
-            Tooltip::element(move |_, cx| reactors_tip(&reactors, &images, &message_id, &emoji, cx)).build(window, cx)
+            let (reactors, images, message_id, emoji, image_url) = (
+              reactors.clone(),
+              images.clone(),
+              message_id.clone(),
+              emoji.clone(),
+              image_url.clone(),
+            );
+            Tooltip::element(move |_, cx| {
+              reactors_tip(&reactors, &images, &message_id, &emoji, image_url.as_deref(), cx)
+            })
+            .build(window, cx)
           }
         })
         .on_click(move |_, _, _| {
@@ -2474,11 +2580,20 @@ fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyEle
             );
           }
         })
-        .child(emoji_font::text(emoji))
+        .child(reaction_face(ctx, reaction, cx))
         .child(reaction.count.to_string()),
     );
   }
   row.into_any_element()
+}
+
+fn reaction_face(ctx: &MsgCtx, reaction: &Reaction, cx: &App) -> AnyElement {
+  if let Some(url) = reaction.image_url.as_deref()
+    && let Some(image) = ctx.images.get(url, 64, cx)
+  {
+    return img(image).size(px(16.)).into_any_element();
+  }
+  emoji_font::text(reaction.emoji.clone()).into_any_element()
 }
 
 /// Size of the emoji heading a reaction's tooltip, and of the avatars beside the names under it.
@@ -2488,13 +2603,22 @@ const REACTOR_FACE: f32 = 20.;
 /// A reaction's tooltip: the emoji large, then each person who reacted with it, avatar and name. "Loading…" while the
 /// answer is on its way; the emoji alone when it failed or was dropped. Reading `reactors` here is what redraws it in
 /// place when the answer comes.
-fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, message_id: &str, emoji: &SharedString, cx: &App) -> Div {
-  let tip = v_flex().py_1().gap_1().child(
-    div()
-      .text_size(REACTORS_EMOJI)
-      .line_height(REACTORS_EMOJI * 1.25)
-      .child(emoji_font::text(emoji.clone())),
+fn reactors_tip(
+  reactors: &Entity<Reactors>,
+  images: &Images,
+  message_id: &str,
+  emoji: &SharedString,
+  image_url: Option<&str>,
+  cx: &App,
+) -> Div {
+  let face = image_url.and_then(|url| images.get(url, 64, cx)).map_or_else(
+    || emoji_font::text(emoji.clone()).into_any_element(),
+    |image| img(image).size(REACTORS_EMOJI).into_any_element(),
   );
+  let tip = v_flex()
+    .py_1()
+    .gap_1()
+    .child(div().text_size(REACTORS_EMOJI).line_height(REACTORS_EMOJI * 1.25).child(face));
   match reactors.read(cx).of(message_id, emoji) {
     Some(Answer::Waiting) => tip.child(div().text_color(rgb(MUTED)).child("Loading…")),
     Some(Answer::People(users)) => tip.children(users.iter().map(|user| {

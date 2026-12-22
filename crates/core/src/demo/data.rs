@@ -20,6 +20,8 @@ const DAY: Micros = 24 * HOUR;
 pub const ME: &str = "demo-me";
 /// The build app's id.
 pub const BUILD_BOT: &str = "demo-build-bot";
+/// The generic webhook bot; a message names the webhook on `sender_name`.
+pub const WEBHOOK_BOT: &str = "demo-webhook-bot";
 /// Card button method that approves a deploy.
 pub const APPROVE: &str = "demo.approve";
 /// Card button method that cancels a deploy.
@@ -66,6 +68,10 @@ pub fn users() -> Vec<User> {
     User {
       is_bot: true,
       ..person(BUILD_BOT, "Build Bot", "")
+    },
+    User {
+      is_bot: true,
+      ..person(WEBHOOK_BOT, "Webhook Bot", "")
     },
   ]
 }
@@ -161,7 +167,25 @@ fn bullets(intro: &str, items: &[&str]) -> (String, Vec<Span>) {
 }
 
 fn react(emoji: &str, count: u32, mine: bool) -> Reaction {
-  Reaction { emoji: emoji.into(), count, mine }
+  Reaction {
+    emoji: emoji.into(),
+    count,
+    mine,
+    image_url: None,
+    custom_uuid: None,
+    custom_token: None,
+  }
+}
+
+fn custom_react(shortcode: &str, url: &str, count: u32, mine: bool) -> Reaction {
+  Reaction {
+    emoji: shortcode.into(),
+    count,
+    mine,
+    image_url: Some(url.into()),
+    custom_uuid: Some("demo-launch-party".into()),
+    custom_token: Some("demo-launch-party".into()),
+  }
 }
 
 /// The build app's deploy card, with its buttons while the deploy waits.
@@ -632,6 +656,13 @@ fn launch(b: &mut Builder) {
   let mut created = chat.post(&diego, 9 * DAY, "Diego Alvarez created this space.");
   created.system = true;
   chat.add(created);
+  let mut added = chat.post(&diego, 9 * DAY - MINUTE, "Diego Alvarez added Riley Brooks");
+  added.system = true;
+  chat.add(added);
+  let webhook = b.user(WEBHOOK_BOT);
+  let mut alert = chat.post(&webhook, 8 * DAY, "Launch checklist is ready for review.");
+  alert.sender_name = "Launch alerts".into();
+  chat.add(alert);
 
   let (text, spans) = bullets(
     "Launch plan for next Tuesday:",
@@ -669,6 +700,18 @@ fn launch(b: &mut Builder) {
   let mut shots = chat.post(&mei, DAY + 2 * HOUR, "And the hero images, light and dark:");
   shots.attachments = vec![image(&HERO_LIGHT, "hero-light.jpg"), image(&HERO_DARK, "hero-dark.jpg")];
   chat.add(shots);
+
+  let party = "demo:emoji/launch-party.png";
+  let mut cheer = chat.post(&riley, DAY + HOUR, ":launch-party: doors open in ten.");
+  cheer.spans = vec![Span {
+    range: 0..":launch-party:".len(),
+    kind: SpanKind::CustomEmoji {
+      url: party.into(),
+      shortcode: ":launch-party:".into(),
+    },
+  }];
+  cheer.reactions = vec![custom_react(":launch-party:", party, 3, false)];
+  chat.add(cheer);
 
   let mut mention = chat.post(&jordan, 5 * HOUR, "@Avery Morgan can you confirm the press embargo time?");
   mention.spans = marks(&mention.text.clone(), &[("@Avery Morgan", SpanKind::Mention(ME.into()))]);

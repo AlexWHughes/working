@@ -89,6 +89,8 @@ pub struct MeetView {
   pub(crate) card_focus: FocusHandle,
   /// The link in the card was just copied.
   pub(crate) copied: bool,
+  /// The calendar list is open: which calendars feed the meetings list.
+  pub(crate) calendars_open: bool,
   /// Meet is the view on screen.
   active: bool,
   /// A read of the day's events came due while the window was hidden: it happens once the window shows.
@@ -112,6 +114,10 @@ impl MeetView {
     });
     let subs = vec![
       cx.observe_in(&store, window, |this, _, window, cx| this.sync(window, cx)),
+      cx.observe_global::<Settings>(|this, cx| {
+        this.refresh_meetings(cx);
+        cx.notify();
+      }),
       cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| match event {
         InputEvent::Change => {
           this.failure = None;
@@ -177,6 +183,7 @@ impl MeetView {
       card: None,
       card_focus: cx.focus_handle(),
       copied: false,
+      calendars_open: false,
       active: false,
       stale: false,
       _copied_reset: None,
@@ -197,6 +204,7 @@ impl MeetView {
     } else if !shown && self.active {
       self.active = false;
       self.card = None;
+      self.calendars_open = false;
     }
     if !self.active {
       return;
@@ -213,7 +221,7 @@ impl MeetView {
     cx.notify();
   }
 
-  /// The day's meetings from the store's events, without the calendars hidden in the Calendar view.
+  /// The day's meetings from the store's events, without the calendars the user hid.
   fn refresh_meetings(&mut self, cx: &App) {
     let events = self.store.read(cx).meet.events.clone();
     let hidden = &cx.global::<Settings>().calendar_hidden;
@@ -244,12 +252,22 @@ impl MeetView {
     }
   }
 
-  /// Closes the link card, or else gives the keyboard back from a text field of the view. Answers whether either was
-  /// there to do.
+  /// Closes the link card, else the calendars picker, else gives the keyboard back from a text field of the view.
+  /// Answers whether any of those was there to do.
   pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
     let typing = self.code.read(cx).focus_handle(cx).is_focused(window)
       || self.search.read(cx).focus_handle(cx).is_focused(window);
-    if self.card.take().is_none() && !typing {
+    if self.card.take().is_some() {
+      window.focus(&self.focus, cx);
+      cx.notify();
+      return true;
+    }
+    if self.calendars_open {
+      self.calendars_open = false;
+      cx.notify();
+      return true;
+    }
+    if !typing {
       return false;
     }
     window.focus(&self.focus, cx);
@@ -519,6 +537,7 @@ impl MeetView {
       .child(div().flex_1().min_w_0().flex().justify_end().children(self.status(cx)))
       .when(meetings, |bar| {
         bar
+          .child(self.calendars_button(cx))
           .child(self.code_field())
           .child(self.join_button(cx))
           .child(new_button("meet-new", cx.entity(), busy))
@@ -538,6 +557,19 @@ impl MeetView {
       .bg(rgb(FIELD))
       .child(icon(Icon::Link, 15., MUTED))
       .child(div().flex_1().child(Input::new(&self.code).appearance(false).bordered(false)))
+  }
+
+  /// Opens the list of calendars the meetings come from.
+  fn calendars_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    let open = self.calendars_open;
+    pill("meet-calendars")
+      .child(icon(Icon::Calendar, 15., if open { ACCENT } else { TEXT }))
+      .child("Calendars")
+      .text_color(rgb(if open { ACCENT } else { TEXT }))
+      .on_click(cx.listener(|this, _, _, cx| {
+        this.calendars_open = !this.calendars_open;
+        cx.notify();
+      }))
   }
 
   /// Join: it waits for something to join.

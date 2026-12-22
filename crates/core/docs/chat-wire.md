@@ -80,6 +80,9 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
 | `tombstone_level` and `tombstone_in_dms_and_ufrs_level` | both | neither: tombstones left out; `tombstone_level` alone: `list_topics` answers 500 for some spaces |
 | `manager_role_level` (56, name is ours) | FULLY_SUPPORTED | `list_members` reports a manager as `ROLE_MEMBER` (3), so a manager write looks like it did nothing |
 
+- A webhook message names itself on `Message.app_profile` (field 16: `displayname`, `avatar_url`); `creator` stays the generic bot. A quote does the same on `QuotedMessageMetadata.app_profile` (field 9).
+- A membership system line is built from the `MEMBERSHIP_CHANGED` annotation (`initiator_profile`, `affected_member_profiles`); the server's `text_body` is the generic "Updated room membership."
+- A custom emoji is U+FFFD in `text_body` with a `CUSTOM_EMOJI` annotation (range start 0 length 1). The image is `ephemeral_url` when present, else `https://chat.google.com/api/get_custom_emoji_image?custom_emoji_read_token=` plus the token and `&sz=s64`. `update_reaction` and `list_reactors` send the custom emoji's uuid, shortcode, and read token.
 - Tombstones: a deleted message comes in `list_topics` as `Message.tombstone_metadata` (field 32; no text, no creator; type 1 for author-deleted), which `convert::message` makes a system line.
 - A tombstone's topic has `sort_time` zero, so `convert::topic_time` sorts it by `create_time_usec`.
 - `MessageDeletedEvent.tombstone_message` replaces a held message (not seen live).
@@ -107,7 +110,7 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
 
 ## Reactors (`Command::LoadReactors`)
 
-- `list_reactors` via `Http::api`: `ListReactorsRequest` with the message id and emoji (`engine::wire_message_id`, `wire_emoji`, as `Command::React`), followed while `next_page_token` is non-empty.
+- `list_reactors` via `Http::api`: `ListReactorsRequest` with the message id and emoji (`engine::wire_message_id`, `wire_emoji`, as `Command::React`), followed while `next_page_token` is non-empty. A custom emoji goes as uuid, shortcode, and read token from the held reaction.
 - Each reactor is a bare `UserId` resolved from the users map; unknown ids looked up with `fetch_users`; people without a name left out; the signed-in user listed when they reacted.
 - One `Event::Reactors` per command, server order, `users: None` on failure (cause to the log). Not on disk.
 - Demo: `count` members, demo user first exactly when `Reaction::mine` (`demo::reactor_ids`).

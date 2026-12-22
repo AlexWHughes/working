@@ -160,6 +160,11 @@ enum EmojiState {
 	EMOJI_DELETED = 4;
 }
 
+message AppProfile {
+	optional string displayname = 1;
+	optional string avatar_url = 2;
+}
+
 message CustomEmoji {
 	optional string uuid = 1;
 	optional string shortcode = 3;
@@ -1073,7 +1078,7 @@ message QuotedMessageMetadata {
 	optional string text_body = 6;
 	repeated Annotation annotations = 7;
 	optional AppId app_id = 8;
-	//optional AppProfile app_profile = 9;
+	optional AppProfile app_profile = 9;
 	enum BotAttachmentState {
 		UNKNOWN = 0;
 		HAS_BOT_ATTACHMENT = 1;
@@ -1125,7 +1130,8 @@ message Message {
 	repeated BotResponse bot_responses = 19;
 	optional string local_id = 14;
 	repeated Attachment attachments = 15;
-	//optional DYNProtoAppProfile app_profile = 16;
+	// Observed: a webhook message names itself here, while `creator` stays the generic Webhook Bot.
+	optional AppProfile app_profile = 16;
 	optional RetentionSettings retention_settings = 18;
 	repeated Reaction reactions = 21;
 	//repeated DYNProtoCommunalLabelTag communal_labels = 27;

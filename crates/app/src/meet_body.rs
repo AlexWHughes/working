@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use gchat_core::Calendar;
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
@@ -10,16 +11,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
 
-use crate::calendar::round_button;
+use crate::calendar::{CalendarView, round_button};
 use crate::calendar_layout::today;
 use crate::conv_list::hint;
 use crate::meet::{MeetView, new_button, solid_button};
 use crate::meet_logic::{empty_title, week_of};
+use crate::settings::Settings;
 use crate::theme::{
   ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XL, FONT_XS, MUTED, POPOVER,
-  RADIUS_LG, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+  RADIUS_LG, RADIUS_MD, RADIUS_XS, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
 };
-use crate::ui::{Icon, avatar, icon};
+use crate::ui::{Icon, appear, avatar, icon};
 
 /// Widest the day row and the list get, so that a wide window does not pull them apart.
 const CONTENT_WIDTH: f32 = 880.0;
@@ -49,8 +51,90 @@ impl MeetView {
         .size_full()
         .max_w(px(CONTENT_WIDTH))
         .child(self.day_row(cx))
+        .when(self.calendars_open, |body| body.child(self.calendar_picker(cx)))
         .children(below),
     )
+  }
+
+  /// Which calendars feed the meetings list: the same hide list as the Calendar view.
+  fn calendar_picker(&self, cx: &Context<Self>) -> impl IntoElement {
+    let calendars = self.store.read(cx).calendar.calendars.clone();
+    let hidden = cx.global::<Settings>().calendar_hidden.clone();
+    let (mine, others): (Vec<&Calendar>, Vec<&Calendar>) =
+      calendars.iter().partition(|calendar| calendar.access.can_write());
+    appear(
+      "meet-calendars",
+      v_flex()
+        .mx_4()
+        .mb_2()
+        .p_2()
+        .gap_1()
+        .rounded(RADIUS_LG)
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(POPOVER))
+        .when(!mine.is_empty(), |panel| {
+          panel.child(Self::calendar_list("My calendars", &mine, &hidden))
+        })
+        .when(!others.is_empty(), |panel| {
+          panel.child(Self::calendar_list("Other calendars", &others, &hidden))
+        }),
+    )
+  }
+
+  fn calendar_list(name: &'static str, calendars: &[&Calendar], hidden: &[String]) -> Div {
+    let mut list = v_flex().child(
+      div()
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .text_size(FONT_SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(MUTED))
+        .child(name),
+    );
+    for calendar in calendars {
+      let checked = !hidden.contains(&calendar.id);
+      let id = calendar.id.clone();
+      list = list.child(
+        h_flex()
+          .id(SharedString::from(format!("meet-calendar-{}", calendar.id)))
+          .h(px(30.))
+          .px_2()
+          .gap_2p5()
+          .items_center()
+          .rounded(RADIUS_MD)
+          .cursor_pointer()
+          .hover(|style| style.bg(rgb(ROW_HOVER)))
+          .on_click(move |_, _, cx| CalendarView::toggle_calendar(&id, cx))
+          .child(
+            div()
+              .size(px(16.))
+              .flex()
+              .flex_shrink_0()
+              .items_center()
+              .justify_center()
+              .rounded(RADIUS_XS)
+              .border_2()
+              .border_color(data_color(calendar.color))
+              .when(checked, |bx| {
+                bx.bg(data_color(calendar.color))
+                  .child(icon(Icon::Check, 12., WHITE).text_color(ink_on(calendar.color)))
+              }),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .truncate()
+              .text_size(FONT_MD)
+              .text_color(rgb(TEXT))
+              .child(calendar.name.clone()),
+          ),
+      );
+    }
+    list
   }
 
   /// The date on the left, with the date picker behind it, and the week on the right.

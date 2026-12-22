@@ -4,6 +4,7 @@
 
 mod calendar;
 mod data;
+mod emoji;
 mod image;
 mod info;
 mod mail;
@@ -117,6 +118,11 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     return image::photo(url)
       .map(|photo| photo.bytes.to_vec())
       .ok_or_else(|| "The demo has no such photo.".into());
+  }
+  if url.starts_with("demo:emoji/") {
+    return emoji::image(url)
+      .map(<[u8]>::to_vec)
+      .ok_or_else(|| "The demo has no such emoji.".into());
   }
   if let Some(name) = url.strip_prefix("demo:file/") {
     return Ok(mail::file(name).map_or_else(|| data::file_body(name).into_bytes(), <[u8]>::to_vec));
@@ -1347,6 +1353,9 @@ fn react(reactions: &mut Vec<Reaction>, emoji: &str, add: bool) {
       emoji: emoji.into(),
       count: 1,
       mine: true,
+      image_url: None,
+      custom_uuid: None,
+      custom_token: None,
     }),
     (Some(index), false) => {
       if let Some(reaction) = reactions.get_mut(index).filter(|reaction| reaction.mine) {

@@ -26,6 +26,8 @@
   <string>Working uses the camera in Google Meet calls.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Working uses the microphone in Google Meet calls.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Working uses Bluetooth when Google sign-in asks for a passkey on another device.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>

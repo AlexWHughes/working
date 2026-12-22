@@ -2636,10 +2636,11 @@ impl Engine {
   ) -> Result<Vec<User>> {
     let mut ids: Vec<String> = Vec::new();
     let mut page_token: Option<String> = None;
+    let wire = wire_emoji(emoji, self.held_reaction(group, message_id, emoji).as_ref());
     loop {
       let request = proto::ListReactorsRequest {
         message_id: Some(wire_message_id(group, topic_id.to_string(), message_id.to_string())),
-        emoji: Some(wire_emoji(emoji)),
+        emoji: Some(wire.clone()),
         page_size: None,
         page_token: page_token.clone(),
         request_header: Some(request_header()),
@@ -2957,6 +2958,21 @@ impl Engine {
     });
   }
 
+  /// The reaction `emoji` on the held message, when history has it.
+  fn held_reaction(&self, group: &GroupId, message_id: &str, emoji: &str) -> Option<crate::model::Reaction> {
+    let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    state
+      .histories
+      .get(group)?
+      .messages
+      .iter()
+      .find(|message| message.id == message_id)?
+      .reactions
+      .iter()
+      .find(|reaction| reaction.emoji == emoji)
+      .cloned()
+  }
+
   fn apply_reaction(&self, group: &GroupId, message_id: &str, emoji: &str, reactor: &str, add: bool) {
     let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mine = state.me.as_ref().is_some_and(|me| me.id == reactor);
@@ -2978,7 +2994,14 @@ impl Engine {
         reaction.count += 1;
         reaction.mine |= mine;
       },
-      (None, true) => message.reactions.push(Reaction { emoji: emoji.to_string(), count: 1, mine }),
+      (None, true) => message.reactions.push(Reaction {
+        emoji: emoji.to_string(),
+        count: 1,
+        mine,
+        image_url: None,
+        custom_uuid: None,
+        custom_token: None,
+      }),
       (Some(index), false) => {
         let reaction = &mut message.reactions[index];
         if mine && !reaction.mine {
@@ -3331,7 +3354,65 @@ impl Engine {
       .and_then(|reactor| reactor.id.clone())
       .unwrap_or_default();
     let add = reaction.option != Some(proto::ReactionOption::Remove as i32);
-    self.apply_reaction(&group, id.message_id.as_deref().unwrap_or_default(), &emoji, &reactor, add);
+    let message_id = id.message_id.as_deref().unwrap_or_default();
+    self.apply_reaction(&group, message_id, &emoji, &reactor, add);
+    if add && let Some(custom) = reaction.emoji.as_ref().and_then(|emoji| emoji.custom_emoji.as_ref()) {
+      self.fill_custom_reaction(&group, message_id, &emoji, custom);
+    }
+  }
+
+  /// Puts a custom emoji's image and wire fields on a reaction the stream just added.
+  fn fill_custom_reaction(&self, group: &GroupId, message_id: &str, emoji: &str, custom: &proto::CustomEmoji) {
+    let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(history) = state.histories.get_mut(group) else {
+      return;
+    };
+    let Some(slot) = history.messages.iter_mut().find(|message| message.id == message_id) else {
+      return;
+    };
+    let mut message = (**slot).clone();
+    let Some(reaction) = message.reactions.iter_mut().find(|reaction| reaction.emoji == emoji) else {
+      return;
+    };
+    reaction.image_url = convert::custom_emoji_url(custom);
+    reaction.custom_uuid = custom.uuid.clone().filter(|uuid| !uuid.is_empty());
+    reaction.custom_token = custom.read_token.clone().filter(|token| !token.is_empty());
+    *slot = Arc::new(message);
+    self.emit(Event::MessageUpsert {
+      message: slot.clone(),
+      replaces: None,
+      incoming: false,
+    });
+  }
+
+  /// Puts a custom reaction's image and wire fields back after a refused write dropped them.
+  fn restore_custom_reaction(&self, group: &GroupId, message_id: &str, held: &crate::model::Reaction) {
+    if held.custom_uuid.is_none() && held.custom_token.is_none() && held.image_url.is_none() {
+      return;
+    }
+    let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(history) = state.histories.get_mut(group) else {
+      return;
+    };
+    let Some(slot) = history.messages.iter_mut().find(|message| message.id == message_id) else {
+      return;
+    };
+    let mut message = (**slot).clone();
+    let Some(reaction) = message.reactions.iter_mut().find(|reaction| reaction.emoji == held.emoji) else {
+      return;
+    };
+    if reaction.custom_uuid.is_some() || reaction.custom_token.is_some() {
+      return;
+    }
+    reaction.image_url = held.image_url.clone();
+    reaction.custom_uuid = held.custom_uuid.clone();
+    reaction.custom_token = held.custom_token.clone();
+    *slot = Arc::new(message);
+    self.emit(Event::MessageUpsert {
+      message: slot.clone(),
+      replaces: None,
+      incoming: false,
+    });
   }
 
   fn on_read_receipts(&self, changed: &proto::ReadReceiptChangedEvent, event_group: Option<&GroupId>) {
@@ -5310,8 +5391,21 @@ fn wire_message_id(group: &GroupId, topic_id: String, message_id: String) -> pro
   }
 }
 
-/// A reaction's emoji on the wire, as the model holds it: Unicode characters.
-fn wire_emoji(emoji: &str) -> proto::Emoji {
+/// A reaction's emoji on the wire: Unicode characters, or the custom emoji the held reaction names.
+fn wire_emoji(emoji: &str, held: Option<&crate::model::Reaction>) -> proto::Emoji {
+  if let Some(held) = held
+    && let (Some(uuid), Some(token)) = (held.custom_uuid.as_ref(), held.custom_token.as_ref())
+  {
+    return proto::Emoji {
+      custom_emoji: Some(proto::CustomEmoji {
+        uuid: Some(uuid.clone()),
+        shortcode: Some(held.emoji.clone()),
+        read_token: Some(token.clone()),
+        ..Default::default()
+      }),
+      ..Default::default()
+    };
+  }
   proto::Emoji {
     unicode: Some(emoji.to_string()),
     ..Default::default()
