@@ -1,6 +1,8 @@
 //! What the Meet view accepts and lists, as plain code: the link a Join field's text names, the meetings of a day with
 //! their times, and how a date reads. No GPUI here.
 
+use std::collections::HashSet;
+
 use gchat_core::{CalendarEvent, Micros, Rsvp};
 use jiff::civil::Date;
 
@@ -109,8 +111,11 @@ pub fn meetings_on(events: &[CalendarEvent], day: Date, hidden: &[String], h24: 
     })
     .collect();
   listed.sort_by_key(|(event, _)| (!event.all_day, event.start, event.end));
+  // The same meeting can sit on more than one calendar: keep the first copy after that sort.
+  let mut seen = HashSet::new();
   listed
     .into_iter()
+    .filter(|(_, url)| seen.insert((*url).to_string()))
     .map(|(event, url)| Meeting {
       title: event.title.clone(),
       when: time_text(event, h24),
@@ -180,7 +185,7 @@ mod tests {
       all_day: false,
       location: String::new(),
       description: String::new(),
-      meet_url: Some("https://meet.google.com/abc-defg-hij".into()),
+      meet_url: Some(link(&title.replace(' ', "-"))),
       link: String::new(),
       color: None,
       color_id: None,
@@ -300,7 +305,27 @@ mod tests {
     assert_eq!(titles(&listed), ["offsite", "sync"]);
     assert_eq!(listed.first().map(|row| row.when.as_str()), Some("All day"));
     assert_eq!(listed.get(1).map(|row| row.when.as_str()), Some("1:45 – 2:45 PM"));
-    assert_eq!(listed.get(1).map(|row| row.url.clone()), Some(link("abc-defg-hij")));
+    assert_eq!(listed.get(1).map(|row| row.url.clone()), Some(link("sync")));
+  }
+
+  #[test]
+  fn the_same_meeting_on_two_calendars_is_listed_once() {
+    let day = date(2026, 11, 13);
+    let first = meeting(day, (9, 0), (10, 0), "standup");
+    let mut copy = meeting(day, (9, 0), (10, 0), "standup");
+    copy.calendar_id = "other".into();
+    copy.id = "e-standup-copy".into();
+    let listed = meetings_on(&[first, copy], day, &[], false);
+    assert_eq!(titles(&listed), ["standup"]);
+    let mut kept = meeting(day, (9, 0), (10, 0), "standup");
+    kept.calendar_id = "other".into();
+    let only_other = meetings_on(
+      &[meeting(day, (9, 0), (10, 0), "standup"), kept],
+      day,
+      &["c".to_string()],
+      false,
+    );
+    assert_eq!(titles(&only_other), ["standup"]);
   }
 
   #[test]

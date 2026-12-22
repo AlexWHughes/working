@@ -62,17 +62,49 @@ impl MeetView {
     let hidden = cx.global::<Settings>().calendar_hidden.clone();
     let (mine, others): (Vec<&Calendar>, Vec<&Calendar>) =
       calendars.iter().partition(|calendar| calendar.access.can_write());
+    let ids: Vec<String> = calendars.iter().map(|calendar| calendar.id.clone()).collect();
+    let all_hidden = !ids.is_empty() && ids.iter().all(|id| hidden.contains(id));
+    let none_hidden = ids.iter().all(|id| !hidden.contains(id));
     appear(
       "meet-calendars",
       v_flex()
+        .id("meet-calendar-picker")
         .mx_4()
         .mb_2()
         .p_2()
         .gap_1()
+        .max_h(px(280.))
+        .overflow_y_scroll()
         .rounded(RADIUS_LG)
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(POPOVER))
+        .child(
+          h_flex()
+            .h(px(26.))
+            .px_2()
+            .gap_2()
+            .items_center()
+            .child(
+              div()
+                .flex_1()
+                .text_size(FONT_SM)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("Calendars"),
+            )
+            .when(!none_hidden, |row| {
+              row.child(Self::calendar_action("meet-calendars-all", "Select all", {
+                move |_, _, cx| CalendarView::set_calendars_hidden(&[], false, cx)
+              }))
+            })
+            .when(!all_hidden, |row| {
+              let ids = ids.clone();
+              row.child(Self::calendar_action("meet-calendars-none", "Deselect all", move |_, _, cx| {
+                CalendarView::set_calendars_hidden(&ids, true, cx);
+              }))
+            }),
+        )
         .when(!mine.is_empty(), |panel| {
           panel.child(Self::calendar_list("My calendars", &mine, &hidden))
         })
@@ -80,6 +112,26 @@ impl MeetView {
           panel.child(Self::calendar_list("Other calendars", &others, &hidden))
         }),
     )
+  }
+
+  fn calendar_action(
+    id: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+  ) -> Stateful<Div> {
+    div()
+      .id(id)
+      .px_2()
+      .h(px(26.))
+      .flex()
+      .items_center()
+      .rounded(RADIUS_MD)
+      .cursor_pointer()
+      .text_size(FONT_SM)
+      .text_color(rgb(ACCENT))
+      .hover(|style| style.bg(rgb(ROW_HOVER)))
+      .on_click(on_click)
+      .child(label)
   }
 
   fn calendar_list(name: &'static str, calendars: &[&Calendar], hidden: &[String]) -> Div {

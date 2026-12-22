@@ -331,6 +331,17 @@ impl CalendarView {
     });
   }
 
+  /// Shows every calendar, or hides every calendar in `ids`.
+  pub(crate) fn set_calendars_hidden(ids: &[String], hidden: bool, cx: &mut App) {
+    Settings::update(cx, |settings| {
+      if hidden {
+        settings.calendar_hidden = ids.to_vec();
+      } else {
+        settings.calendar_hidden.clear();
+      }
+    });
+  }
+
   // Events.
 
   /// The color an event is painted in: its own, or its calendar's.
