@@ -99,8 +99,9 @@ fn is_listed(event: &CalendarEvent, day: Date, hidden: &[String]) -> bool {
 }
 
 /// The meetings of `day` among `events`: those with a Meet link, except the ones the user declined and the ones of a
-/// calendar in `hidden`. All-day meetings come first, then the others by start. Times are on a 24-hour clock when
-/// `h24`.
+/// calendar in `hidden`. All-day meetings come first, then the others by start. Copies of a meeting on several
+/// calendars, with the same link and the same start and end, are listed once; a link used at another time of the day is
+/// a meeting of its own. Times are on a 24-hour clock when `h24`.
 pub fn meetings_on(events: &[CalendarEvent], day: Date, hidden: &[String], h24: bool) -> Vec<Meeting> {
   let mut listed: Vec<(&CalendarEvent, &str)> = events
     .iter()
@@ -111,17 +112,34 @@ pub fn meetings_on(events: &[CalendarEvent], day: Date, hidden: &[String], h24: 
     })
     .collect();
   listed.sort_by_key(|(event, _)| (!event.all_day, event.start, event.end));
-  // The same meeting can sit on more than one calendar: keep the first copy after that sort.
+  // Hidden and declined copies are gone by now, so the first copy left is one to show.
   let mut seen = HashSet::new();
   listed
     .into_iter()
-    .filter(|(_, url)| seen.insert((*url).to_string()))
+    .filter(|(event, url)| seen.insert((event.all_day, event.start, event.end, *url)))
     .map(|(event, url)| Meeting {
       title: event.title.clone(),
       when: time_text(event, h24),
       url: url.to_string(),
     })
     .collect()
+}
+
+/// What the picker's Select all and Deselect all have to do for the calendars `listed`: whether one of them is hidden,
+/// and whether one is shown. Neither while no calendar is listed (still loading, or the read failed).
+pub fn bulk_choices(listed: &[String], hidden: &[String]) -> (bool, bool) {
+  let any_hidden = listed.iter().any(|id| hidden.contains(id));
+  let any_shown = listed.iter().any(|id| !hidden.contains(id));
+  (any_hidden, any_shown)
+}
+
+/// Hides or shows every calendar in `listed`. Ids in `saved` that are not listed stay as they are: the list can come
+/// without a calendar the user hid.
+pub fn set_hidden(saved: &mut Vec<String>, listed: &[String], hide: bool) {
+  saved.retain(|id| !listed.contains(id));
+  if hide {
+    saved.extend_from_slice(listed);
+  }
 }
 
 /// `Fri, Nov 13`.
@@ -185,7 +203,7 @@ mod tests {
       all_day: false,
       location: String::new(),
       description: String::new(),
-      meet_url: Some(link(&title.replace(' ', "-"))),
+      meet_url: Some(link("abc-defg-hij")),
       link: String::new(),
       color: None,
       color_id: None,
@@ -305,27 +323,77 @@ mod tests {
     assert_eq!(titles(&listed), ["offsite", "sync"]);
     assert_eq!(listed.first().map(|row| row.when.as_str()), Some("All day"));
     assert_eq!(listed.get(1).map(|row| row.when.as_str()), Some("1:45 – 2:45 PM"));
-    assert_eq!(listed.get(1).map(|row| row.url.clone()), Some(link("sync")));
+    assert_eq!(listed.get(1).map(|row| row.url.clone()), Some(link("abc-defg-hij")));
+  }
+
+  #[test]
+  fn one_link_at_several_times_of_a_day_is_several_meetings() {
+    let day = date(2026, 11, 13);
+    let mut elsewhere = meeting(day, (16, 0), (16, 30), "evening");
+    elsewhere.calendar_id = "other".into();
+    let events = [
+      elsewhere,
+      meeting(day, (9, 0), (10, 0), "long"),
+      meeting(day, (14, 0), (14, 30), "afternoon"),
+      meeting(day, (9, 0), (9, 30), "short"),
+    ];
+    let listed = meetings_on(&events, day, &[], false);
+    assert_eq!(titles(&listed), ["short", "long", "afternoon", "evening"]);
+    assert!(listed.iter().all(|row| row.url == link("abc-defg-hij")));
   }
 
   #[test]
   fn the_same_meeting_on_two_calendars_is_listed_once() {
     let day = date(2026, 11, 13);
-    let first = meeting(day, (9, 0), (10, 0), "standup");
-    let mut copy = meeting(day, (9, 0), (10, 0), "standup");
+    let mut copy = meeting(day, (9, 0), (10, 0), "copy");
     copy.calendar_id = "other".into();
-    copy.id = "e-standup-copy".into();
-    let listed = meetings_on(&[first, copy], day, &[], false);
-    assert_eq!(titles(&listed), ["standup"]);
-    let mut kept = meeting(day, (9, 0), (10, 0), "standup");
-    kept.calendar_id = "other".into();
-    let only_other = meetings_on(
-      &[meeting(day, (9, 0), (10, 0), "standup"), kept],
-      day,
-      &["c".to_string()],
-      false,
-    );
-    assert_eq!(titles(&only_other), ["standup"]);
+    let mut another = meeting(day, (9, 0), (10, 0), "another link");
+    another.meet_url = Some(link("xyz-wxyz-xyz"));
+    let events = [meeting(day, (9, 0), (10, 0), "standup"), another, copy];
+    assert_eq!(titles(&meetings_on(&events, day, &[], false)), ["standup", "another link"]);
+  }
+
+  #[test]
+  fn a_hidden_or_declined_copy_does_not_stand_in_for_the_one_to_show() {
+    let day = date(2026, 11, 13);
+    let mut copy = meeting(day, (9, 0), (10, 0), "copy");
+    copy.calendar_id = "other".into();
+    let mut events = [meeting(day, (9, 0), (10, 0), "standup"), copy];
+    assert_eq!(titles(&meetings_on(&events, day, &["c".to_string()], false)), ["copy"]);
+    events[0].my_rsvp = Some(Rsvp::Declined);
+    assert_eq!(titles(&meetings_on(&events, day, &[], false)), ["copy"]);
+  }
+
+  fn ids(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+  }
+
+  #[test]
+  fn select_all_and_deselect_all_wait_for_something_to_change() {
+    let listed = ids(&["own", "team"]);
+    assert_eq!(bulk_choices(&listed, &[]), (false, true));
+    assert_eq!(bulk_choices(&listed, &ids(&["team"])), (true, true));
+    assert_eq!(bulk_choices(&listed, &ids(&["team", "own"])), (true, false));
+    // A hidden calendar that is not listed is not theirs to change.
+    assert_eq!(bulk_choices(&listed, &ids(&["gone"])), (false, true));
+    // No calendars yet, or the read failed.
+    assert_eq!(bulk_choices(&[], &[]), (false, false));
+    assert_eq!(bulk_choices(&[], &ids(&["team"])), (false, false));
+  }
+
+  #[test]
+  fn hiding_and_showing_all_keep_the_calendars_that_are_not_listed() {
+    let listed = ids(&["own", "team"]);
+    let mut saved = ids(&["gone", "team"]);
+    set_hidden(&mut saved, &listed, true);
+    assert_eq!(saved, ["gone", "own", "team"]);
+    set_hidden(&mut saved, &listed, false);
+    assert_eq!(saved, ["gone"]);
+    // An empty list changes nothing, either way.
+    set_hidden(&mut saved, &[], true);
+    assert_eq!(saved, ["gone"]);
+    set_hidden(&mut saved, &[], false);
+    assert_eq!(saved, ["gone"]);
   }
 
   #[test]

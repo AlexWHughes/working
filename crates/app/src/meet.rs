@@ -36,6 +36,8 @@ const TICKS_PER_READ: u32 = 5;
 const CODE_WIDTH: f32 = 230.0;
 /// The narrowest the field gets when the toolbar is short of room.
 const CODE_MIN_WIDTH: f32 = 120.0;
+/// What the toolbar keeps for its status, with or without one, so that a passing "Loading…" never moves a line break.
+const STATUS_MIN_WIDTH: f32 = 120.0;
 /// Wide enough for the longest label of the New menu.
 const MENU_WIDTH: f32 = 256.0;
 
@@ -528,19 +530,36 @@ impl MeetView {
     let meetings = self.tab == Tab::Meetings;
     let busy = self.store.read(cx).meet.creating.is_some();
     h_flex()
-      .h(px(TOOLBAR_HEIGHT))
+      .min_h(px(TOOLBAR_HEIGHT))
       .flex_shrink_0()
+      .flex_wrap()
+      .content_center()
+      .justify_end()
       .px_4()
+      .py_2()
       .gap_2()
       .items_center()
       .child(self.tabs(cx))
-      .child(div().flex_1().min_w_0().flex().justify_end().children(self.status(cx)))
+      .child(
+        div()
+          .flex_1()
+          .min_w(px(STATUS_MIN_WIDTH))
+          .flex()
+          .justify_end()
+          .children(self.status(cx)),
+      )
       .when(meetings, |bar| {
         bar
           .child(self.calendars_button(cx))
-          .child(self.code_field())
-          .child(self.join_button(cx))
-          .child(new_button("meet-new", cx.entity(), busy))
+          // In a narrow window these go to a second line together.
+          .child(
+            h_flex()
+              .min_w_0()
+              .gap_2()
+              .child(self.code_field())
+              .child(self.join_button(cx))
+              .child(new_button("meet-new", cx.entity(), busy)),
+          )
       })
   }
 
@@ -563,6 +582,7 @@ impl MeetView {
   fn calendars_button(&self, cx: &Context<Self>) -> Stateful<Div> {
     let open = self.calendars_open;
     pill("meet-calendars")
+      .gap_1()
       .child(icon(Icon::Calendar, 15., if open { ACCENT } else { TEXT }))
       .child("Calendars")
       .text_color(rgb(if open { ACCENT } else { TEXT }))

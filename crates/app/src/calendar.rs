@@ -21,6 +21,7 @@ use crate::calendar_layout::{
 use crate::conv_list::hint;
 use crate::event_card::{CardEvent, EventCard};
 use crate::event_editor::{EditorEvent, EventEditor, Seed};
+use crate::meet_logic::set_hidden;
 use crate::menu::{self, MenuItem};
 use crate::settings::Settings;
 use crate::store::{Store, View};
@@ -331,15 +332,9 @@ impl CalendarView {
     });
   }
 
-  /// Shows every calendar, or hides every calendar in `ids`.
+  /// Hides or shows every calendar in `ids`, and leaves the others as they are.
   pub(crate) fn set_calendars_hidden(ids: &[String], hidden: bool, cx: &mut App) {
-    Settings::update(cx, |settings| {
-      if hidden {
-        settings.calendar_hidden = ids.to_vec();
-      } else {
-        settings.calendar_hidden.clear();
-      }
-    });
+    Settings::update(cx, |settings| set_hidden(&mut settings.calendar_hidden, ids, hidden));
   }
 
   // Events.
