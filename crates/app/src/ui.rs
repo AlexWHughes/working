@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::emoji_font;
 use crate::images::Images;
+use crate::store::{Mark, list_mark};
 use crate::theme::{
   ACCENT, APPEAR, BG, FIELD, FONT_MD, FONT_XS, GREEN, MUTED, RED, ROW_HOVER, TEXT, Tone, WHITE, rgb, switch_off,
 };
@@ -57,6 +58,7 @@ pub enum Icon {
   /// Open a file in the app the system opens it with.
   AppWindow,
   Play,
+  Pause,
   Phone,
   Video,
   /// The call window's controls, which only macOS has a call window for.
@@ -199,6 +201,9 @@ impl Icon {
         r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>"#
       ),
       Self::Play => lucide!(r#"<polygon points="6 3 20 12 6 21 6 3" fill="black"/>"#),
+      Self::Pause => lucide!(
+        r#"<rect x="5" y="4" width="4" height="16" rx="1" fill="black"/><rect x="15" y="4" width="4" height="16" rx="1" fill="black"/>"#
+      ),
       Self::Phone => lucide!(
         r#"<path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"/>"#
       ),
@@ -435,13 +440,13 @@ pub fn count_badge(count: usize) -> Div {
     .child(text)
 }
 
-/// The mark at the right end of a conversation row, in a 16px square slot whatever it holds, so a row never shifts:
-/// an "@" on an accent disc while its unread activity mentions the user (`store::shows_mention`), an 8px accent dot
-/// while it shows as unread (`store::shows_unread`), nothing otherwise.
-pub fn unread_mark(group: &Group) -> Div {
+/// The mark at the right end of a conversation row (`store::list_mark`, or `store::notified_mark` in the Google Chat
+/// layout's sidebar), in a 16px square slot whatever it holds, so a row never shifts: an "@" on an accent disc, an
+/// 8px accent dot, or nothing.
+pub fn mark_slot(mark: Option<Mark>) -> Div {
   let slot = div().size(px(16.)).flex().flex_shrink_0().items_center().justify_center();
-  if crate::store::shows_mention(group) {
-    slot.child(
+  match mark {
+    Some(Mark::Mention) => slot.child(
       div()
         .size(px(16.))
         .flex()
@@ -453,12 +458,15 @@ pub fn unread_mark(group: &Group) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(BG))
         .child("@"),
-    )
-  } else if crate::store::shows_unread(group) {
-    slot.child(div().size(px(8.)).rounded_full().bg(rgb(ACCENT)))
-  } else {
-    slot
+    ),
+    Some(Mark::Dot) => slot.child(div().size(px(8.)).rounded_full().bg(rgb(ACCENT))),
+    None => slot,
   }
+}
+
+/// The mark of a row in every list but the Google Chat layout's sidebar.
+pub fn unread_mark(group: &Group) -> Div {
+  mark_slot(list_mark(group))
 }
 
 /// The glyph of a muted conversation: `Icon::BellOff`, 12px, `MUTED`, never shrinking.

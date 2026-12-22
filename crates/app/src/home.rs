@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -196,6 +197,7 @@ impl Render for HomeView {
         .into_any_element()
     } else {
       div()
+        .relative()
         .flex_1()
         .min_h_0()
         .child(
@@ -207,6 +209,7 @@ impl Render for HomeView {
           .track_scroll(&self.scroll)
           .size_full(),
         )
+        .vertical_scrollbar(&self.scroll)
         .into_any_element()
     };
 
@@ -318,7 +321,7 @@ pub fn conv_row(
     .text_size(FONT_LG)
     .text_color(rgb(TEXT))
     .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD))
-    .child(conv.name.clone());
+    .child(emoji_font::text(conv.name.clone()));
   // A draft left here takes the preview's place, led by "Draft:", as Google Chat shows it. The open conversation shows
   // its last message: its draft is the composer's text, on screen beside it.
   let draft = if store.is_open(&g.id) {
@@ -424,6 +427,7 @@ pub fn hit_row(handle: &Entity<Store>, store: &Store, ix: usize, hit: &SearchHit
   });
   let opened = hit.clone();
   let handle = handle.clone();
+  let (marks, fonts) = emoji_font::runs(&text, marks, Vec::new());
   h_flex()
     .id(("hit", ix))
     .h(px(ROW_HEIGHT))
@@ -447,13 +451,19 @@ pub fn hit_row(handle: &Entity<Store>, store: &Store, ix: usize, hit: &SearchHit
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().truncate().text_size(FONT_LG).text_color(rgb(TEXT)).child(title))
+        .child(
+          div()
+            .truncate()
+            .text_size(FONT_LG)
+            .text_color(rgb(TEXT))
+            .child(emoji_font::text(title)),
+        )
         .child(
           div()
             .truncate()
             .text_size(FONT_MD)
             .text_color(rgb(MUTED))
-            .child(StyledText::new(text).with_highlights(marks)),
+            .child(StyledText::new(text).with_highlights(marks).with_font_family_overrides(fonts)),
         ),
     )
     .child(

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use gchat_core::Micros;
+use gchat_core::{Micros, ThreadSummary};
 
 /// The most avatars drawn beside one message; the people before them fold into a count.
 pub const MAX_SHOWN: usize = 4;
@@ -13,10 +13,9 @@ const MAX_NAMED: usize = 10;
 
 /// Which message each reader's avatar sits on.
 ///
-/// `times` are the times of the messages a reader can have read, in the order the list shows them. That is not
-/// always the order of their times: a conversation of threads lists its topics by activity. A reader's avatar goes on
-/// the newest message sent at or before `read_times[i]`, the later one in the list when two share a time, and nowhere
-/// when none was. Answers, for each message index with readers, their indices in `read_times`, in order.
+/// `times` are the times of the messages a reader can have read, in the order the list shows them. A reader's
+/// avatar goes on the newest message sent at or before `read_times[i]`, the later one in the list when two share a
+/// time, and nowhere when none was. Answers, for each message index with readers, their indices in order.
 pub fn place(times: &[Micros], read_times: &[Micros]) -> BTreeMap<usize, Vec<usize>> {
   // The messages by time, so each read time finds its message by search.
   let mut by_time: Vec<usize> = (0..times.len()).collect();
@@ -120,21 +119,57 @@ pub struct Reply {
   pub own: bool,
 }
 
-/// How many of a thread's `replies` are new to the user: those of someone else sent after `seen`, the time the user
-/// is known to have been up to date in the thread. The user's own replies move it on, as in `new_line`: writing is
-/// having read, so everything up to their newest reply counts as read too.
-pub fn new_replies(replies: impl Iterator<Item = Reply> + Clone, seen: Micros) -> usize {
+/// Opening a conversation marks it read without opening its threads. Only a local read of the thread itself
+/// (or an explicit read of everything) supersedes Google's unread reply count.
+#[derive(Clone, Copy)]
+pub struct ThreadRead {
+  pub conversation: Micros,
+  pub local: Option<Micros>,
+}
+
+/// Count the snapshot once, then add replies received since it. A local read or the user's own reply cuts
+/// off even snapshot replies. Without an unread count, use the conversation's read time as before.
+pub fn new_replies(
+  replies: impl Iterator<Item = Reply> + Clone,
+  read: ThreadRead,
+  summary: Option<&ThreadSummary>,
+) -> usize {
   let seen = replies
     .clone()
     .filter(|reply| reply.own)
     .map(|reply| reply.time)
-    .fold(seen, Micros::max);
-  replies.filter(|reply| !reply.own && reply.time > seen).count()
+    .fold(read.local.unwrap_or(Micros::MIN), Micros::max);
+  let Some(summary) = summary.filter(|s| s.unread > 0) else {
+    let cutoff = seen.max(read.conversation);
+    return replies.filter(|reply| reply.time > cutoff).count();
+  };
+  let latest = if summary.latest > 0 {
+    summary.latest
+  } else {
+    replies.clone().map(|reply| reply.time).max().unwrap_or_default()
+  };
+  let mut snapshot = 0_usize;
+  let mut incoming = 0;
+  let mut missing = if seen < latest { summary.missing } else { 0 };
+  for reply in replies {
+    if reply.time <= seen {
+      // The omitted replies precede the preview, so seeing any of it covers them all.
+      missing = 0;
+    } else if reply.time <= latest {
+      snapshot += 1;
+    } else if reply.time > read.conversation {
+      incoming += 1;
+    }
+  }
+  summary.unread.min(snapshot.saturating_add(missing)).saturating_add(incoming)
 }
 
 #[cfg(test)]
 mod tests {
-  use super::{MAX_SHOWN, NewLine, Reply, Sent, marked_line, new_line, new_replies, place, read_by, shown};
+  use super::{
+    MAX_SHOWN, NewLine, Reply, Sent, ThreadRead, ThreadSummary, marked_line, new_line, new_replies, place, read_by,
+    shown,
+  };
 
   /// The places `place` answers, as `(message, readers)` pairs.
   fn placed(times: &[i64], read_times: &[i64]) -> Vec<(usize, Vec<usize>)> {
@@ -238,7 +273,8 @@ mod tests {
 
   /// How many of `replies`, as `(time, own)`, are new past `seen`.
   fn new_of(replies: &[(i64, bool)], seen: i64) -> usize {
-    new_replies(replies.iter().map(|&(time, own)| Reply { time, own }), seen)
+    let read = ThreadRead { conversation: seen, local: None };
+    new_replies(replies.iter().map(|&(time, own)| Reply { time, own }), read, None)
   }
 
   #[test]
@@ -258,6 +294,34 @@ mod tests {
   fn nothing_past_the_seen_time_is_nothing_new() {
     assert_eq!(new_of(&[(10, false), (20, false)], 20), 0);
     assert_eq!(new_of(&[], 0), 0);
+  }
+
+  #[test]
+  fn only_newer_replies_extend_the_server_count_and_local_reads_stick() {
+    let summary = ThreadSummary { missing: 20, unread: 5, latest: 30 };
+    let count = |local, own| {
+      let read = ThreadRead { conversation: 30, local };
+      let replies = (21..=32).map(|time| Reply { time, own: time == own });
+      new_replies(replies, read, Some(&summary))
+    };
+    assert_eq!(count(None, 0), 7);
+    assert_eq!(count(Some(28), 0), 4);
+    assert_eq!(count(Some(30), 0), 2);
+    assert_eq!(count(Some(32), 0), 0);
+    assert_eq!(count(None, 29), 3);
+    assert_eq!(count(None, 31), 1);
+  }
+
+  #[test]
+  fn snapshot_counts_cannot_claim_later_arrivals_or_exceed_the_thread() {
+    let read = ThreadRead { conversation: 28, local: None };
+    let replies = (21..=32).map(|time| Reply { time, own: false });
+    let mut summary = ThreadSummary { missing: 20, unread: 18, latest: 30 };
+    assert_eq!(new_replies(replies.clone(), read, Some(&summary)), 20);
+    summary.unread = 80;
+    assert_eq!(new_replies(replies.clone(), read, Some(&summary)), 32);
+    summary.unread = 0;
+    assert_eq!(new_replies(replies, read, Some(&summary)), 4);
   }
 
   #[test]

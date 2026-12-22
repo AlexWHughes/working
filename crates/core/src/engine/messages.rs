@@ -346,6 +346,7 @@ impl Engine {
         engine.update_group(&group, |group| {
           group.unread = before.unread;
           group.mentioned = before.mentioned;
+          group.unread_kinds = before.unread_kinds;
         });
       }
       result

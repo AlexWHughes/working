@@ -73,6 +73,7 @@ fn jump_opens_a_window_that_loads_newer() {
   demo.handle(Command::Jump {
     group: release(),
     message_id: target.clone(),
+    topic_id: None,
     time: 0,
   });
   let Some(Event::History { reached_end, focus, .. }) = drain(&events).pop() else {

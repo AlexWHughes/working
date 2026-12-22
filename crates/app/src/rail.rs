@@ -2,13 +2,13 @@
 //! unread count, and Calendar, Meet, Mail (with its unread count), and New chat at the bottom.
 
 use gchat_core::Shortcut;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::calendar::OpenCalendar;
-use crate::conv_list::{new_chat_tip, pane_title, place_tip};
+use crate::conv_list::{name_tip, new_chat_tip, pane_title, place_tip};
+use crate::emoji_font;
 use crate::mail::OpenMail;
 use crate::meet::OpenMeet;
 use crate::menu;
@@ -140,7 +140,7 @@ fn tab_button(store: &Entity<Store>, ix: usize, tab: &Tab, selected: bool) -> St
         .truncate()
         .text_size(FONT_XS)
         .text_color(rgb(color))
-        .child(label(&tab.pane).to_string()),
+        .child(emoji_font::text(label(&tab.pane).to_string())),
     );
   match &tab.pane {
     Pane::Shortcut(shortcut) => {
@@ -152,10 +152,7 @@ fn tab_button(store: &Entity<Store>, ix: usize, tab: &Tab, selected: bool) -> St
         .tooltip(place_tip(name, (*shortcut).into()))
         .on_mouse_down(MouseButton::Right, menu::place_menu(store, (*shortcut).into()))
     },
-    Pane::All | Pane::Kind(_) | Pane::Section(_) => {
-      let title = pane_title(&tab.pane).to_string();
-      button.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-    },
+    Pane::All | Pane::Kind(_) | Pane::Section(_) => button.tooltip(name_tip(pane_title(&tab.pane).to_string())),
   }
 }
 

@@ -132,6 +132,7 @@ impl Demo {
       last_read_time: now_micros(),
       unread: false,
       mentioned: false,
+      unread_kinds: crate::model::UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,

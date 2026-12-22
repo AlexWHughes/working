@@ -194,44 +194,55 @@ fn starts_run(prev: Option<&Row>, msg: &Message, dated: bool) -> bool {
   }
 }
 
-/// Each thread's reply summary, by topic. `seen` gives the time the user is known to have been up to date in a
-/// thread, which its count of new replies starts from; `None` counts none.
-fn thread_infos<'a>(
-  messages: &'a [Arc<Message>],
+/// The server counts the replies absent from this preview. Loaded replies include any sent since that snapshot.
+fn thread_info(
+  start: &Message,
+  replies: &[&Arc<Message>],
   me_id: &str,
-  seen: impl Fn(&str) -> Option<Micros>,
-) -> HashMap<&'a str, ThreadInfo> {
-  let mut replies: Vec<&Message> = messages.iter().map(AsRef::as_ref).filter(|m| m.is_thread_reply()).collect();
-  // Grouped by topic, each thread's replies in the order they came.
-  replies.sort_by(|a, b| a.topic_id.cmp(&b.topic_id));
-  replies
-    .chunk_by(|a, b| a.topic_id == b.topic_id)
-    .filter_map(|thread| {
-      let first: &'a Message = thread.first().copied()?;
-      let topic = first.topic_id.as_str();
-      let replies = thread.iter().map(|msg| receipt_logic::Reply {
-        time: msg.time,
-        own: !me_id.is_empty() && msg.sender_id == me_id,
-      });
-      let info = ThreadInfo {
-        count: thread.len(),
-        new: seen(topic).map_or(0, |seen| receipt_logic::new_replies(replies, seen)),
-        last: thread.iter().map(|msg| msg.time).max().unwrap_or_default(),
-      };
-      Some((topic, info))
-    })
-    .collect()
+  read: Option<receipt_logic::ThreadRead>,
+) -> Option<ThreadInfo> {
+  let count = replies.len().saturating_add(start.missing_replies());
+  if count == 0 {
+    return None;
+  }
+  let summary = start.thread_summary.as_deref();
+  let last = replies.iter().map(|msg| msg.time).fold(start.time, Micros::max);
+  let new = read.map_or(0, |read| {
+    let sent = replies.iter().map(|msg| receipt_logic::Reply {
+      time: msg.time,
+      own: !me_id.is_empty() && msg.sender_id == me_id,
+    });
+    receipt_logic::new_replies(sent, read, summary)
+  });
+  Some(ThreadInfo {
+    count,
+    new,
+    last: summary.map_or(last, |s| last.max(s.latest)),
+  })
 }
 
-/// Rows of the main list: top-level messages only, each thread starter carrying its reply summary. `seen` gives, by
-/// topic, the time from which that thread's replies count as new (`None`: none do).
-pub fn build_rows(messages: &[Arc<Message>], me_id: &str, seen: impl Fn(&str) -> Option<Micros>) -> Vec<Row> {
-  let infos = thread_infos(messages, me_id, seen);
-  let mut rows: Vec<Row> = Vec::with_capacity(messages.len());
+/// Main rows follow the starters' creation times, not the topic activity order used to fetch older history.
+/// `seen` gives each thread's read times, or `None` while that thread is open.
+pub fn build_rows(
+  messages: &[Arc<Message>],
+  me_id: &str,
+  seen: impl Fn(&str) -> Option<receipt_logic::ThreadRead>,
+) -> Vec<Row> {
+  let mut starts = Vec::new();
+  let mut replies: HashMap<&str, Vec<&Arc<Message>>> = HashMap::new();
+  for msg in messages {
+    if msg.is_thread_reply() {
+      replies.entry(&msg.topic_id).or_default().push(msg);
+    } else {
+      starts.push(msg);
+    }
+  }
+  starts.sort_by_key(|msg| msg.time);
+  let mut rows: Vec<Row> = Vec::with_capacity(starts.len());
   let mut prev_day = i32::MIN;
   // The local day of the last message looked at and its span: the messages of one day take no time-zone conversion.
   let mut day: Option<(i32, Range<Micros>)> = None;
-  for msg in messages.iter().filter(|m| !m.is_thread_reply()) {
+  for msg in starts {
     let key = match &day {
       Some((key, span)) if span.contains(&msg.time) => *key,
       _ => {
@@ -243,7 +254,8 @@ pub fn build_rows(messages: &[Arc<Message>], me_id: &str, seen: impl Fn(&str) ->
     let date = (key != prev_day).then(|| SharedString::from(util::date_label(msg.time)));
     let head = starts_run(rows.last(), msg, date.is_some());
     prev_day = key;
-    let thread = infos.get(msg.topic()).copied();
+    let siblings = replies.get(msg.topic()).map_or(&[][..], Vec::as_slice);
+    let thread = thread_info(msg, siblings, me_id, seen(msg.topic()));
     let own = !me_id.is_empty() && msg.sender_id == me_id;
     rows.push(Row::new(msg, date, head, own, thread));
   }
@@ -253,14 +265,29 @@ pub fn build_rows(messages: &[Arc<Message>], me_id: &str, seen: impl Fn(&str) ->
 /// Rows of the thread panel: the starting message, then its replies oldest first. None when the starter is gone.
 pub fn build_thread_rows(messages: &[Arc<Message>], topic: &str, me_id: &str) -> Option<Vec<Row>> {
   let start = messages.iter().find(|m| !m.is_thread_reply() && m.topic() == topic)?;
-  let infos = thread_infos(messages, me_id, |_| None);
+  let mut replies: Vec<_> = messages.iter().filter(|m| m.is_thread_reply() && m.topic_id == topic).collect();
+  replies.sort_by_key(|msg| msg.time);
+  let info = thread_info(start, &replies, me_id, None);
   let own = |msg: &Message| !me_id.is_empty() && msg.sender_id == me_id;
-  let mut rows = vec![Row::new(start, None, true, own(start), infos.get(topic).copied())];
-  for msg in messages.iter().filter(|m| m.is_thread_reply() && m.topic_id == topic) {
+  let mut rows = Vec::with_capacity(replies.len() + 1);
+  rows.push(Row::new(start, None, true, own(start), info));
+  for msg in replies {
     let head = starts_run(rows.last(), msg, false);
     rows.push(Row::new(msg, None, head, own(msg), None));
   }
   Some(rows)
+}
+
+/// Anchor the thread's New line to the first unread reply at opening. If it precedes the preview, the full
+/// thread supplies it. Replies received while that request runs do not move the line.
+pub fn thread_new_line(rows: &[Row], info: ThreadInfo, me_id: &str) -> Option<(SharedString, bool)> {
+  let end = rows.partition_point(|row| row.msg.time <= info.last);
+  let start = end.checked_sub(info.new)?;
+  if start == 0 {
+    return None;
+  }
+  let unread = rows.get(start..end)?;
+  Some((unread.first()?.id.clone(), unread.iter().any(|row| row.msg.mentions(me_id))))
 }
 
 /// How many messages of someone else `messages` has after `previous`, the id of the last message before it, that
@@ -2063,6 +2090,9 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
   if viewer::is_video(att) {
     return video_tile(msg, i, att, id, ctx, cx);
   }
+  if !msg.pending && !msg.failed && viewer::is_audio(att) && viewer::opens_in_app(att) {
+    return crate::voice::player(id, att.clone(), bubble);
+  }
   chip(msg, i, id, true)
 }
 
@@ -2287,8 +2317,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
     .into_any_element()
 }
 
-/// A file row: an icon for its kind of file, and its name. Opens the viewer; a file that opens in the browser instead
-/// (`viewer::opens_in_app`) says so with a mark after its name.
+/// A file's icon and name. Mark files that open in a browser instead of the viewer.
 fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyElement {
   let Some(att) = msg.attachments.get(i) else {
     return div().into_any_element();
@@ -2300,7 +2329,7 @@ fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyE
   };
   let glyph = viewer::file_icon(att);
   let leaves = viewer_first && !viewer::opens_in_app(att);
-  let msg = msg.clone();
+  let open = msg.clone();
   h_flex()
     .id(id)
     .max_w(px(420.))
@@ -2308,12 +2337,10 @@ fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyE
     .px_3()
     .py_2()
     .rounded(RADIUS_LG)
-    .border_1()
-    .border_color(rgb(BORDER))
     .cursor_pointer()
     .hover(|s| s.bg(rgb(ROW_HOVER)))
     .on_click(move |_, window, cx| {
-      let Some(att) = msg.attachments.get(i) else {
+      let Some(att) = open.attachments.get(i) else {
         return;
       };
       if viewer_first {
@@ -2325,6 +2352,8 @@ fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyE
     .child(icon(glyph, 16., MUTED))
     .child(div().min_w_0().text_size(FONT_MD).text_color(rgb(TEXT)).truncate().child(label))
     .when(leaves, |chip| chip.child(icon(Icon::ExternalLink, 12., MUTED)))
+    .border_1()
+    .border_color(rgb(BORDER))
     .into_any_element()
 }
 
@@ -2846,6 +2875,34 @@ mod tests {
     assert_eq!(ranges(9..13, None), Vec::<Range<usize>>::new());
   }
 
+  fn post(id: &str, topic: &str, sender: &str, time: i64) -> std::sync::Arc<gchat_core::Message> {
+    use gchat_core::{GroupId, Message};
+    use std::sync::Arc;
+    Arc::new(Message {
+      id: id.into(),
+      topic_id: topic.into(),
+      reply: id != topic,
+      thread_summary: None,
+      group: GroupId::Dm("g".into()),
+      sender_id: sender.into(),
+      sender_name: sender.into(),
+      sender_avatar: None,
+      text: id.into(),
+      spans: Vec::new(),
+      time,
+      update_time: 0,
+      edited: false,
+      system: false,
+      reactions: Vec::new(),
+      attachments: Vec::new(),
+      cards: Vec::new(),
+      quote: None,
+      starred: false,
+      pending: false,
+      failed: false,
+    })
+  }
+
   #[test]
   fn clip_cuts_on_a_char_boundary() {
     assert_eq!(super::clip("ééé", 2), "éé…");
@@ -2880,34 +2937,76 @@ mod tests {
   }
 
   #[test]
+  fn the_first_unread_reply_can_precede_the_preview() {
+    use super::{ThreadInfo, build_thread_rows, thread_new_line};
+    let opened = ThreadInfo { count: 3, new: 2, last: 30 };
+    let mut messages = vec![post("t", "t", "you", 0), post("c", "t", "you", 30)];
+    let preview = build_thread_rows(&messages, "t", "me").unwrap();
+    assert!(thread_new_line(&preview, opened, "me").is_none());
+    messages.extend([post("a", "t", "you", 10), post("b", "t", "you", 20), post("d", "t", "you", 40)]);
+    let panel = build_thread_rows(&messages, "t", "me").unwrap();
+    let (id, _) = thread_new_line(&panel, opened, "me").unwrap();
+    assert_eq!(id.as_ref(), "b");
+  }
+
+  #[test]
+  fn preview_and_full_thread_agree_on_total_and_unread_replies() {
+    use super::{build_rows, build_thread_rows, thread_new_line};
+    use crate::receipt_logic::ThreadRead;
+    use gchat_core::ThreadSummary;
+    use std::sync::Arc;
+
+    for (total, unread, loaded) in [(30, 5, 25), (54, 18, 38), (40, 0, 20), (30, 5, 0)] {
+      for shown in [loaded, total] {
+        let mut start = post("t", "t", "you", 0);
+        let latest = i64::try_from(total).unwrap();
+        Arc::make_mut(&mut start).thread_summary =
+          Some(Box::new(ThreadSummary { missing: total - shown, unread, latest }));
+        let mut messages = vec![start];
+        for ix in total - shown + 1..=total {
+          messages.push(post(&format!("r{ix}"), "t", "you", i64::try_from(ix).unwrap()));
+        }
+        let seen = |_: &str| Some(ThreadRead { conversation: latest, local: None });
+        let info = build_rows(&messages, "me", seen)[0].thread.unwrap();
+        assert_eq!((info.count, info.new, info.last), (total, unread, latest));
+        let rows = build_thread_rows(&messages, "t", "me").unwrap();
+        assert_eq!(rows[0].thread.unwrap().count, total);
+        if unread > 0 && shown >= unread {
+          let (id, _) = thread_new_line(&rows, info, "me").unwrap();
+          assert_eq!(id.as_ref(), format!("r{}", total - unread + 1));
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn activity_does_not_move_an_older_starter_past_newer_messages() {
+    let messages = [
+      post("b", "b", "you", 20),
+      post("c", "c", "you", 30),
+      post("a", "a", "you", 10),
+      post("r2", "a", "you", 50),
+      post("r1", "a", "you", 40),
+    ];
+    let rows = super::build_rows(&messages, "me", |_| None);
+    let ids = |rows: &[super::Row]| rows.iter().map(|row| row.id.to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&rows), ["a", "b", "c"]);
+    assert!(rows[0].date.is_some());
+    assert!(rows[1].head);
+    assert!(!rows[2].head);
+    let line = super::new_line(&messages, &rows, "me", 30, false).unwrap();
+    assert_eq!(line.0.as_ref(), "a");
+    let panel = super::build_thread_rows(&messages, "a", "me").unwrap();
+    assert_eq!(ids(&panel), ["a", "r1", "r2"]);
+  }
+
+  #[test]
   fn build_rows_skips_thread_replies() {
     use super::build_rows;
-    use gchat_core::{GroupId, Message};
+    use crate::receipt_logic::ThreadRead;
+    use gchat_core::Message;
     use std::sync::Arc;
-    let msg = |id: &str, topic: &str, sender: &str, time: i64| {
-      Arc::new(Message {
-        id: id.into(),
-        topic_id: topic.into(),
-        reply: id != topic,
-        group: GroupId::Dm("g".into()),
-        sender_id: sender.into(),
-        sender_name: sender.into(),
-        sender_avatar: None,
-        text: id.into(),
-        spans: Vec::new(),
-        time,
-        update_time: 0,
-        edited: false,
-        system: false,
-        reactions: Vec::new(),
-        attachments: Vec::new(),
-        cards: Vec::new(),
-        quote: None,
-        starred: false,
-        pending: false,
-        failed: false,
-      })
-    };
+    let msg = post;
     let messages = [msg("t", "t", "me", 1), msg("r", "t", "you", 2), msg("n", "n", "you", 3)];
     let rows = build_rows(&messages, "me", |_| None);
     assert_eq!(rows.iter().map(|row| row.msg.id.as_str()).collect::<Vec<_>>(), vec!["t", "n"]);
@@ -2915,14 +3014,15 @@ mod tests {
     assert!(!rows[1].own);
     assert_eq!(rows[0].thread.map(|info| (info.count, info.new)), Some((1, 0)));
     // Each thread's new replies count from its own time.
-    let seen = |topic: &str| (topic == "t").then_some(1);
+    let seen = |topic: &str| (topic == "t").then_some(ThreadRead { conversation: 1, local: None });
     assert_eq!(build_rows(&messages, "me", seen)[0].thread.map(|info| info.new), Some(1));
-    let caught_up = |_: &str| Some(2);
+    let caught_up = |_: &str| Some(ThreadRead { conversation: 2, local: None });
     assert_eq!(build_rows(&messages, "me", caught_up)[0].thread.map(|info| info.new), Some(0));
 
     // A space moved over from the older threading: the message that started a thread has an id of its own.
     let starter = Arc::new(Message {
       reply: false,
+      thread_summary: None,
       ..(*msg("m1", "t1", "me", 4)).clone()
     });
     let moved = [starter, msg("m2", "t1", "you", 5)];
@@ -2964,6 +3064,7 @@ mod tests {
             text: id.clone(),
             id,
             reply,
+            thread_summary: None,
             group: GroupId::Space("s".into()),
             sender_id: sender.into(),
             sender_name: (*name).into(),
@@ -3021,6 +3122,7 @@ mod tests {
         id: id.into(),
         topic_id: topic.into(),
         reply: id != topic,
+        thread_summary: None,
         group: GroupId::Dm("g".into()),
         sender_id: sender.into(),
         sender_name: sender.into(),
@@ -3063,6 +3165,7 @@ mod tests {
       id: id.into(),
       topic_id: id.into(),
       reply: false,
+      thread_summary: None,
       group: GroupId::Dm("g".into()),
       sender_id: "you".into(),
       sender_name: "you".into(),

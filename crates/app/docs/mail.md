@@ -27,7 +27,7 @@
   - Its Escape reaches `RootView::on_escape`, which asks `MailView::dismiss`.
 - Every other view shows chat search there; each field keeps its own text. Escape in Mail leaves chat search's text and scope alone.
 - Picking a mailbox, a label, or a search closes the open thread.
-- A file opens through `viewer::open_attachment` (`mail_logic::attachment`), so the viewer reads it through the core.
+- Audio plays in the email. Other files open through `viewer::open_attachment`. Both read the attachment through the core.
 - The signed-in user's address reads "You" in the list (`mail_logic::senders_line`) and as their name in a card.
 
 ## Feature on / off

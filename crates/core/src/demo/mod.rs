@@ -306,6 +306,12 @@ impl Demo {
       Command::Close => self.open = None,
       Command::LoadOlder(group) => self.load_older(&group),
       Command::LoadNewer(group) => self.load_newer(&group),
+      Command::LoadThread { group, topic } => {
+        // Demo pages already include whole topics.
+        if self.messages(&group).iter().any(|message| message.topic_id == topic) {
+          self.emit_history(&group, 0, None);
+        }
+      },
       Command::Jump { group, message_id, .. } => self.jump(group, &message_id),
       Command::Search { query, group } => self.search(query, group),
       Command::LoadShortcut { shortcut, cursor } => self.shortcut(shortcut, cursor.is_some()),
@@ -610,7 +616,7 @@ impl Demo {
   }
 
   fn messages(&self, group: &GroupId) -> &[Arc<Message>] {
-    self.histories.get(group).map_or(&[], Vec::as_slice)
+    self.histories.get(group).map_or_default(Vec::as_slice)
   }
 
   /// Moves `index` back to the first message of its topic, so a page never starts inside a thread.
@@ -778,7 +784,7 @@ impl Demo {
   }
 
   /// Changes one conversation and tells the UI when something changed. A hidden or blocked conversation never counts
-  /// as unread, and the mention mark follows the messages held, as in the engine.
+  /// as unread, and the marks of its unread messages follow the messages held, as in the engine.
   fn update_group(&mut self, id: &GroupId, change: impl FnOnce(&mut Group)) {
     let Some(group) = self.groups.get_mut(id) else {
       return;
@@ -788,14 +794,8 @@ impl Demo {
     if group.hidden || group.blocked {
       group.unread = false;
     }
-    // The demo holds every message, so they alone decide the mark.
-    let read = group.last_read_time;
-    group.mentioned = group.unread
-      && self.histories.get(id).is_some_and(|list| {
-        list
-          .iter()
-          .any(|message| message.time > read && message.sender_id != ME && message.mentions(ME))
-      });
+    // The demo holds every message, so they alone decide the marks.
+    data::settle_unread(group, self.histories.get(id).map_or(&[], Vec::as_slice));
     if *group != before {
       let group = group.clone();
       self.emit(Event::GroupUpsert(group));
@@ -1294,6 +1294,7 @@ impl Demo {
       last_read_time: now_micros(),
       unread: false,
       mentioned: false,
+      unread_kinds: crate::model::UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,

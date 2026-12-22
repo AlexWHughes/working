@@ -1553,6 +1553,7 @@ mod tests {
       last_read_time: 0,
       unread: false,
       mentioned: false,
+      unread_kinds: crate::model::UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,

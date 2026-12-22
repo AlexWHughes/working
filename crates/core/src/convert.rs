@@ -21,7 +21,7 @@ use crate::markup::Parsed;
 use crate::model::{
   Attachment, AttachmentKind, Card, CardAction, CardButton, CardLine, CardSection, Chip, ChipKind, EmojiWire, Group,
   GroupId, GroupKind, Message, Notify, Placement, Quote, Reaction, ReadReceipt, SectionId, SidebarSection,
-  SlashCommand, Snippet, Span, SpanKind, User,
+  SlashCommand, Snippet, Span, SpanKind, UnreadKinds, User,
 };
 use crate::proto;
 
@@ -231,7 +231,10 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
       None => Placement::ByKind,
     },
   };
-  Some(Group {
+  // A hidden or blocked conversation never counts as unread.
+  let unread = !hidden && !blocked && (marked_unread || counted_unread || newer);
+  let followed = state.and_then(|state| state.unread_subscribed_topic_count).unwrap_or(0) > 0;
+  let mut group = Group {
     id,
     kind,
     name,
@@ -241,10 +244,12 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
     member_avatars,
     sort_time,
     last_read_time,
-    // A hidden or blocked conversation never counts as unread.
-    unread: !hidden && !blocked && (marked_unread || counted_unread || newer),
-    // The wire carries no mention signal: the engine sets it from the messages it sees.
+    unread,
     mentioned: false,
+    unread_kinds: UnreadKinds {
+      followed: unread && followed,
+      ..Default::default()
+    },
     pinned: state.and_then(|state| state.starred).unwrap_or(false),
     muted,
     notify: notify(muted, settings.and_then(|settings| settings.room_state)),
@@ -256,7 +261,16 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
       && state.and_then(|state| state.membership_role) == Some(proto::MembershipRole::RoleOwner as i32),
     // A threaded (legacy) space has nothing but threads; a flat conversation has them while in-line threading is on.
     threads: item.threaded_group.is_some() || item.inline_threading_enabled == Some(true),
-  })
+  };
+  // The list tells of its last message alone; the engine adds the others it has seen.
+  if unread
+    && let Some(last) = item.message.as_ref().and_then(|last| message(last, users))
+    && last.time > last_read_time
+    && last.sender_id != me
+  {
+    group.note_unread(&last, me);
+  }
+  Some(group)
 }
 
 /// What Google Chat notifies about in a conversation, from its mute state and its raw room notification state:
@@ -1274,6 +1288,7 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
     id: id.message_id.clone()?,
     topic_id: topic.topic_id.clone().unwrap_or_default(),
     reply: message.is_inline_reply == Some(true),
+    thread_summary: None,
     group,
     sender_id,
     sender_name,
@@ -1479,7 +1494,9 @@ mod tests {
     sidebar, strip_tags, user, with_links,
   };
   use crate::markup::parse;
-  use crate::model::{Chip, ChipKind, GroupId, Message, Notify, ReadReceipt, SectionId, Span, SpanKind, User};
+  use crate::model::{
+    Chip, ChipKind, GroupId, Message, Notify, ReadReceipt, SectionId, Span, SpanKind, UnreadKinds, User,
+  };
   use crate::proto;
 
   /// A `paginated_world` answer with `fetch_roster_sections`, as the server sends it: entries out of order, the
@@ -1665,6 +1682,65 @@ mod tests {
     };
     assert!(role(proto::MembershipRole::RoleOwner));
     assert!(!role(proto::MembershipRole::RoleMember));
+  }
+
+  #[test]
+  fn the_list_tells_what_its_last_message_and_followed_count_are() {
+    let users = Users::default();
+    let last = |sender: &str, reply: bool, all: bool| proto::Message {
+      id: Some(proto::MessageId {
+        parent_id: Some(proto::MessageParentId {
+          topic_id: Some(proto::TopicId {
+            group_id: Some(proto_group_id(&GroupId::Space("AAAA1".into()))),
+            topic_id: Some("topic-1".into()),
+          }),
+        }),
+        message_id: Some("message-1".into()),
+      }),
+      creator: Some(proto::User {
+        user_id: Some(proto::UserId {
+          id: Some(sender.into()),
+          ..Default::default()
+        }),
+        ..Default::default()
+      }),
+      create_time: Some(600),
+      text_body: Some("@all standup moved".into()),
+      annotations: all
+        .then(|| proto::Annotation {
+          r#type: Some(proto::AnnotationType::UserMention as i32),
+          start_index: Some(0),
+          length: Some(4),
+          user_mention_metadata: Some(proto::UserMentionMetadata {
+            r#type: Some(proto::user_mention_metadata::Type::MentionAll as i32),
+            ..Default::default()
+          }),
+          ..Default::default()
+        })
+        .into_iter()
+        .collect(),
+      is_inline_reply: Some(reply),
+      ..Default::default()
+    };
+    let told = |message: proto::Message, read: i64, followed: i64| {
+      let mut item = space_item(proto::GroupReadState {
+        last_read_time: Some(read),
+        unread_subscribed_topic_count: Some(followed),
+        ..Default::default()
+      });
+      item.message = Some(message);
+      let shown = group(&item, "me", &users, &[]).expect("listed");
+      (shown.unread, shown.mentioned, shown.unread_kinds)
+    };
+    let main = UnreadKinds { main: true, ..Default::default() };
+    let followed = UnreadKinds { followed: true, ..Default::default() };
+    let none = UnreadKinds::default();
+    assert_eq!(told(last("jpark", false, true), 500, 0), (true, true, main), "@all");
+    assert_eq!(told(last("jpark", false, false), 500, 0), (true, false, main), "a post");
+    assert_eq!(told(last("jpark", true, false), 500, 0), (true, false, none), "a reply");
+    assert_eq!(told(last("jpark", true, false), 500, 1), (true, false, followed));
+    assert_eq!(told(last("jpark", true, true), 600, 1), (false, false, none), "all read");
+    assert_eq!(told(last("me", false, true), 500, 0), (false, false, none), "the user's own");
   }
 
   #[test]

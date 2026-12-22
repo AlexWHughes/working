@@ -39,14 +39,15 @@ use crate::model::{
   Attachment, AttachmentKind, CardAction, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope, Event,
   EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
   MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
-  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, Snippet, User,
-  toggle_reaction,
+  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, Snippet,
+  UnreadKinds, User, toggle_reaction,
 };
 use crate::proto;
 
 mod info;
 mod messages;
 mod sections;
+mod threads;
 
 pub(crate) use info::InfoWrite;
 pub(crate) use sections::SectionWrite;
@@ -168,6 +169,9 @@ struct History {
   partial: bool,
   /// Sort time of each topic held, by topic id.
   topic_times: HashMap<String, Micros>,
+  /// The threads the server told the follow state of, by topic id: how far a followed one is read, `None` for one not
+  /// followed. One that is not here is unknown.
+  follows: HashMap<String, Option<Micros>>,
   /// When it was last used, on `State::clock`.
   used: u64,
   /// Loaded from the server since the stream last went offline.
@@ -246,23 +250,106 @@ impl History {
         .or_insert(message.time);
     }
   }
+
+  /// Notes which of a page's threads the user follows, and how far each is read.
+  fn note_follows(&mut self, topics: &[proto::Topic]) {
+    let followed = proto::topic_label_id::TopicLabelType::ThreadFollowed as i32;
+    for topic in topics {
+      let Some(id) = topic.id.as_ref().and_then(|id| id.topic_id.clone()) else {
+        continue;
+      };
+      let read = topic
+        .topic_read_state
+        .as_ref()
+        .filter(|state| {
+          state
+            .topic_label_id
+            .iter()
+            .any(|label| label.topic_label_type == Some(followed))
+        })
+        .map(|state| state.last_read_time.unwrap_or(0));
+      self.follows.insert(id, read);
+    }
+  }
+
+  /// Notes that the followed threads, or only `topic`, are read up to `time`.
+  fn note_follows_read(&mut self, topic: Option<&str>, time: Micros) {
+    for (id, read) in &mut self.follows {
+      if let Some(read) = read
+        && topic.is_none_or(|topic| topic == id)
+      {
+        *read = (*read).max(time);
+      }
+    }
+  }
+
+  /// Notes a message that can make the user follow its thread, their own or one that mentions them: a thread known as
+  /// not followed is unknown again.
+  fn note_joined(&mut self, message: &Message, me: &str) {
+    if (message.sender_id == me || message.mentions_by_name(me)) && self.follows.get(&message.topic_id) == Some(&None) {
+      self.follows.remove(&message.topic_id);
+    }
+  }
+
+  /// Whether `message` is a reply not yet read in a thread the user follows.
+  fn is_followed_reply(&self, message: &Message) -> bool {
+    message.reply
+      && self
+        .follows
+        .get(&message.topic_id)
+        .copied()
+        .flatten()
+        .is_some_and(|read| message.time > read)
+  }
 }
 
-/// Settles `Group::mentioned` after `group` changed: it holds only while the conversation is unread. A held history
-/// that is loaded and reaches back past the read cursor decides it alone: a message from someone else, newer than
-/// `last_read_time`, that mentions `me`. Short of that, `known` (what the stream told, with the read cursor where it
-/// was or moved back) stays, and a held message can only add to it.
-fn settle_mention(group: &mut Group, known: bool, history: Option<&History>, me: &str) {
+/// Settles `Group::mentioned` and `Group::unread_kinds` after `group` changed: they hold only while the conversation is
+/// unread. A held history that is loaded and reaches back past the read cursor decides them alone, from the messages
+/// of other people newer than `last_read_time`. Short of that, what the group already carries stays while `keep` (the
+/// read cursor is where it was or moved back), and a held message can only add to it. `followed` always stays: the
+/// server counts those replies (`convert::group`), and a history only adds the ones that came since.
+fn settle_mention(group: &mut Group, keep: bool, history: Option<&History>, me: &str) {
+  if !group.unread || !keep {
+    group.mentioned = false;
+    group.unread_kinds = UnreadKinds::default();
+  }
+  let Some(history) = history.filter(|_| group.unread) else {
+    return;
+  };
   let read = group.last_read_time;
-  group.mentioned = group.unread
-    && history.map_or(known, |history| {
-      let seen = history
-        .messages
-        .iter()
-        .any(|message| message.time > read && message.sender_id != me && message.mentions(me));
-      let whole = history.loaded() && !history.detached && (history.reached_start || history.anchor <= read);
-      seen || (known && !whole)
-    });
+  if history.loaded() && !history.detached && (history.reached_start || history.anchor <= read) {
+    group.mentioned = false;
+    group.unread_kinds = UnreadKinds {
+      followed: group.unread_kinds.followed,
+      ..Default::default()
+    };
+  }
+  for message in history
+    .messages
+    .iter()
+    .filter(|message| message.time > read && message.sender_id != me)
+  {
+    group.note_unread(message, me);
+    group.unread_kinds.followed |= history.is_followed_reply(message);
+  }
+}
+
+/// Whether `message`, just received, marks `group` only if its thread is followed, and nothing held tells.
+fn needs_follow(group: &Group, history: Option<&History>, message: &Message) -> bool {
+  let kinds = group.unread_kinds;
+  let open = match group.notify {
+    Notify::MainConversations => !kinds.main,
+    Notify::Mentions => true,
+    Notify::All | Notify::Off => false,
+  };
+  open
+    && group.unread
+    && !group.muted
+    && message.reply
+    && message.time > group.last_read_time
+    && !group.mentioned
+    && !kinds.followed
+    && history.is_none_or(|history| !history.follows.contains_key(&message.topic_id))
 }
 
 /// Whether a hit of the Mentions search marks its conversation (`group`, `None` when it is not listed) as mentioned:
@@ -932,14 +1019,19 @@ impl Engine {
       .values()
       .filter_map(|item| convert::group(item, me_id, &state.users, &state.sidebar))
       .map(|mut group| {
-        // The list carries no mention: the held history decides it, else the earlier flag while the cursor does not
-        // move on.
-        let known = state
+        // The list carries only its last message: what was known stays while the cursor does not move on, and the
+        // held history decides. The followed replies are the list's own count.
+        if let Some(held) = state
           .groups
           .get(&group.id)
-          .is_some_and(|held| held.mentioned && held.last_read_time >= group.last_read_time);
+          .filter(|held| held.last_read_time >= group.last_read_time)
+        {
+          group.mentioned |= held.mentioned;
+          group.unread_kinds.direct |= held.unread_kinds.direct;
+          group.unread_kinds.main |= held.unread_kinds.main;
+        }
         let history = state.histories.get(&group.id);
-        settle_mention(&mut group, known, history, me_id);
+        settle_mention(&mut group, true, history, me_id);
         (group.id.clone(), group)
       })
       .collect();
@@ -969,8 +1061,8 @@ impl Engine {
   /// decides, reading the conversation clears it, and a change is published. A failed request is logged and ignored.
   /// The search answers direct @mentions of the user only, never @all: checked read-only against a live account, the
   /// held histories had @all messages from others newer than the page's oldest hit and none of them was a hit, while
-  /// every held direct mention in that span was. So an @all that came while the app was closed, in a conversation
-  /// whose history is not held, still shows as plain unread.
+  /// every held direct mention in that span was. So an @all that came while the app was closed shows only
+  /// as the list's last message or through the held history.
   async fn seed_mentions(self: Arc<Self>) {
     let me = self.me_id();
     if me.is_empty() {
@@ -987,6 +1079,7 @@ impl Engine {
       self.update_group(&hit.group, |group| {
         if seeds_mention(hit, Some(group), &me) {
           group.mentioned = true;
+          group.unread_kinds.direct = true;
         }
       });
     }
@@ -1050,35 +1143,41 @@ impl Engine {
     let state = &mut *guard;
     let order = prefetch_order(state.groups.values(), |id| state.histories.get(id).is_some_and(History::loaded));
     for group in order {
-      if !state.prefetching.insert(group.clone()) {
-        continue;
-      }
-      let engine = self.clone();
-      tokio::spawn(async move {
-        let slot = engine.prefetch_slots.acquire().await;
-        let loaded = engine
+      self.prefetch_history(state, group, false);
+    }
+  }
+
+  /// Share the same in-flight guard and concurrency limit for startup and a new reply whose follow state is unknown.
+  fn prefetch_history(self: &Arc<Self>, state: &mut State, group: GroupId, refresh_loaded: bool) {
+    if !state.prefetching.insert(group.clone()) {
+      return;
+    }
+    let engine = self.clone();
+    tokio::spawn(async move {
+      let slot = engine.prefetch_slots.acquire().await;
+      let loaded = !refresh_loaded
+        && engine
           .state
           .lock()
           .unwrap_or_else(std::sync::PoisonError::into_inner)
           .histories
           .get(&group)
           .is_some_and(History::loaded);
-        // Prefetch is opportunistic: the conversation reports the failure itself when it is opened.
-        if slot.is_ok()
-          && !loaded
-          && let Err(error) = engine.refresh_history(group.clone()).await
-        {
-          tracing::warn!("history prefetch failed: {error:#}");
-        }
-        drop(slot);
-        engine
-          .state
-          .lock()
-          .unwrap_or_else(std::sync::PoisonError::into_inner)
-          .prefetching
-          .remove(&group);
-      });
-    }
+      // Prefetch is opportunistic: the conversation reports the failure itself when it is opened.
+      if slot.is_ok()
+        && !loaded
+        && let Err(error) = engine.refresh_history(group.clone()).await
+      {
+        tracing::warn!("history prefetch failed: {error:#}");
+      }
+      drop(slot);
+      engine
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .prefetching
+        .remove(&group);
+    });
   }
 
   fn emit_history(&self, group: &GroupId, history: &History, prepended: usize) {
@@ -1198,7 +1297,11 @@ impl Engine {
       }),
       page_size_for_unread_replies: Some(1000),
       page_size_for_read_replies: Some(20),
-      fetch_options: vec![FetchOptions::User as i32, FetchOptions::ReadReceipts as i32],
+      fetch_options: vec![
+        FetchOptions::User as i32,
+        FetchOptions::TotalMessageCounts as i32,
+        FetchOptions::ReadReceipts as i32,
+      ],
       filter,
       ..Default::default()
     };
@@ -1217,13 +1320,7 @@ impl Engine {
     };
     for topic in topics {
       let start = converted.messages.len();
-      converted.messages.extend(
-        topic
-          .replies
-          .iter()
-          .filter_map(|message| convert::message(message, &users))
-          .map(Arc::new),
-      );
+      threads::append_topic(&mut converted.messages, topic, &users);
       if let Some(first) = converted.messages.get(start) {
         converted.topic_times.insert(first.topic_id.clone(), convert::topic_time(topic));
       }
@@ -1245,7 +1342,11 @@ impl Engine {
     }
     let response = self.list_topics(&group, Page::Latest).await?;
     self.note_page_receipts(&group, &response);
-    let Converted { messages: fetched, anchor, topic_times } = self.convert_topics(&response);
+    let Converted {
+      messages: mut fetched,
+      anchor,
+      topic_times,
+    } = self.convert_topics(&response);
     let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let online = state.connection == Some(Connection::Online);
     let history = state.hold(&group);
@@ -1253,17 +1354,20 @@ impl Engine {
     if history.detached {
       return Ok(());
     }
+    threads::keep_expanded(&mut fetched, &history.messages);
     let fetched_ids: HashSet<&str> = fetched.iter().map(|message| message.id.as_str()).collect();
     // Older messages already held stay only when they connect to this page; a gap means they are stale.
     let overlaps = history.messages.iter().any(|message| fetched_ids.contains(message.id.as_str()));
-    let oldest_fetched = fetched.first().map_or(Micros::MAX, |message| message.time);
     let pending: Vec<Arc<Message>> = history.messages.iter().filter(|message| message.pending).cloned().collect();
     let mut messages: Vec<Arc<Message>> = if overlaps {
       history
         .messages
         .iter()
         .filter(|message| {
-          !message.pending && message.time < oldest_fetched && !fetched_ids.contains(message.id.as_str())
+          !message.pending
+            && history.topic_times.get(&message.topic_id).copied().unwrap_or(message.time) < anchor
+            && !topic_times.contains_key(&message.topic_id)
+            && !fetched_ids.contains(message.id.as_str())
         })
         .cloned()
         .collect()
@@ -1278,8 +1382,10 @@ impl Engine {
       history.reached_start = response.contains_first_topic.unwrap_or(false);
       history.anchor = anchor;
       history.topic_times.clear();
+      history.follows.clear();
     }
     history.topic_times.extend(topic_times);
+    history.note_follows(&response.topics);
     history.messages = messages;
     history.fresh = online;
     history.fetched = true;
@@ -1317,6 +1423,7 @@ impl Engine {
       topic_times,
     } = converted.unwrap_or_default();
     history.topic_times.extend(topic_times);
+    history.note_follows(&response.topics);
     let held: HashSet<&str> = history.messages.iter().map(|message| message.id.as_str()).collect();
     let mut merged: Vec<Arc<Message>> = older
       .into_iter()
@@ -1339,7 +1446,7 @@ impl Engine {
   }
 
   /// Replaces the conversation's messages with the window around one message.
-  async fn jump(&self, group: GroupId, message_id: String, time: Micros) -> Result<()> {
+  async fn jump(&self, group: GroupId, message_id: String, topic_id: Option<&str>, time: Micros) -> Result<()> {
     let (around, after) = tokio::join!(
       self.list_topics(&group, Page::At(time)),
       self.list_topics(&group, Page::After(time))
@@ -1353,6 +1460,15 @@ impl Engine {
     let newer = newer.messages;
     let held: HashSet<String> = messages.iter().map(|message| message.id.clone()).collect();
     messages.extend(newer.into_iter().filter(|message| !held.contains(&message.id)));
+    if let Some(topic) = topic_id
+      && !messages.iter().any(|message| message.id == message_id)
+      && let Some((start, expected)) = threads::preview(&messages, topic)
+    {
+      let full = self.thread_messages(&group, topic, expected).await?;
+      if !threads::fill_gap(&mut messages, start, &full) {
+        bail!("The thread changed. Search again to see the latest replies.");
+      }
+    }
     let newest = around
       .topics
       .iter()
@@ -1376,6 +1492,8 @@ impl Engine {
       fetched: true,
       ..Default::default()
     };
+    history.note_follows(&around.topics);
+    history.note_follows(&after.topics);
     self.emit_history_focused(&group, history, 0, Some(message_id));
     Ok(())
   }
@@ -1403,6 +1521,7 @@ impl Engine {
     let response = result?;
     let newer = converted.unwrap_or_default();
     history.topic_times.extend(newer.topic_times);
+    history.note_follows(&response.topics);
     let held: HashSet<String> = history.messages.iter().map(|message| message.id.clone()).collect();
     history
       .messages
@@ -1673,6 +1792,12 @@ impl Engine {
           engine.report(result);
         });
       },
+      Command::LoadThread { group, topic } => {
+        tokio::spawn(async move {
+          let result = engine.load_thread(&group, &topic).await;
+          engine.report(result);
+        });
+      },
       Command::LoadShortcut { shortcut, cursor } => {
         tokio::spawn(async move {
           let result = engine.load_shortcut(shortcut, cursor).await;
@@ -1694,7 +1819,7 @@ impl Engine {
         self.write_info(group, InfoWrite::Details { description, guidelines });
       },
       Command::SetHistory { group, on } => self.write_info(group, InfoWrite::History(on)),
-      Command::Jump { group, message_id, time } => {
+      Command::Jump { group, message_id, topic_id, time } => {
         {
           let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
           state.open = Some(group.clone());
@@ -1704,7 +1829,7 @@ impl Engine {
           }
         }
         tokio::spawn(async move {
-          let result = engine.jump(group, message_id, time).await;
+          let result = engine.jump(group, message_id, topic_id.as_deref(), time).await;
           engine.report(result);
         });
       },
@@ -2082,9 +2207,10 @@ impl Engine {
     if group.hidden || group.blocked {
       group.unread = false;
     }
-    // A mark known from the stream holds only while the read cursor does not move on: moving it back can only add.
-    let known = group.mentioned && group.last_read_time <= before.last_read_time;
-    settle_mention(group, known, state.histories.get(id), &me);
+    // What is known of the unread messages holds only while the read cursor does not move on: moving it back can only
+    // add.
+    let keep = group.last_read_time <= before.last_read_time;
+    settle_mention(group, keep, state.histories.get(id), &me);
     if *group == before {
       return false;
     }
@@ -2288,6 +2414,7 @@ impl Engine {
         held.hidden = before.hidden;
         held.unread = before.unread;
         held.mentioned = before.mentioned;
+        held.unread_kinds = before.unread_kinds;
       });
     }
     result
@@ -2325,6 +2452,7 @@ impl Engine {
           held.blocked = before.blocked;
           held.unread = before.unread;
           held.mentioned = before.mentioned;
+          held.unread_kinds = before.unread_kinds;
         });
       },
     }
@@ -2500,6 +2628,7 @@ impl Engine {
       id: local_id.clone(),
       topic_id: topic_id.unwrap_or_default().to_string(),
       reply: topic_id.is_some(),
+      thread_summary: None,
       group: group.clone(),
       sender_id: me.id.clone(),
       sender_name: me.name.clone(),
@@ -2870,6 +2999,9 @@ impl Engine {
       match (by_id, by_local) {
         (Some(index), stale_pending) => {
           keep_custom_reactions(&mut message, &history.messages[index]);
+          if let Some(summary) = &history.messages[index].thread_summary {
+            Arc::make_mut(&mut message).thread_summary = Some(summary.clone());
+          }
           history.messages[index] = message.clone();
           // The stream confirmed it first; the pending copy is now a duplicate.
           if let Some(pending) = stale_pending.filter(|pending| *pending != index) {
@@ -2897,6 +3029,7 @@ impl Engine {
         history.note_topic(&message);
       }
       if !message.pending {
+        history.note_joined(&message, &me_id);
         self.save_history(&message.group, history);
       }
     }
@@ -2922,17 +3055,65 @@ impl Engine {
         text: message.preview(),
         time: message.time,
       });
-      let mut known = group.mentioned;
       if message.sender_id == me_id {
         group.unread = false;
       } else if !open && !group.hidden && !group.blocked {
         group.unread = true;
-        known |= message.mentions(&me_id);
+        group.note_unread(&message, &me_id);
       }
-      settle_mention(group, known, state.histories.get(&message.group), &me_id);
+      settle_mention(group, true, state.histories.get(&message.group), &me_id);
       self.emit(Event::GroupUpsert(group.clone()));
     }
     listed
+  }
+
+  /// Loads the newest messages of a conversation whose list mark waits on whether `message`, just received, is in a
+  /// followed thread (`needs_follow`): the page tells, and settles the mark.
+  fn learn_follow(self: &Arc<Self>, message: &Message) {
+    let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state
+      .groups
+      .get(&message.group)
+      .is_some_and(|group| needs_follow(group, state.histories.get(&message.group), message))
+    {
+      self.prefetch_history(&mut state, message.group.clone(), true);
+    }
+  }
+
+  /// A thread was read, followed, or unfollowed, here or on another device: `change` notes it in the held history,
+  /// and an unread conversation's list item is read again for its count of followed replies.
+  fn on_thread_state(self: &Arc<Self>, topic: Option<&proto::TopicId>, change: impl FnOnce(&mut History, &str)) {
+    let Some((group, topic)) =
+      topic.and_then(|topic| Some((convert::group_id(topic.group_id.as_ref()?)?, topic.topic_id.as_deref()?)))
+    else {
+      return;
+    };
+    let unread = {
+      let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      if let Some(history) = state.histories.get_mut(&group) {
+        change(history, topic);
+      }
+      state.groups.get(&group).is_some_and(|group| group.unread)
+    };
+    if unread {
+      self.queue_world_refresh();
+    }
+  }
+
+  /// The server counted a conversation's followed threads with unread replies again.
+  fn on_followed_count(&self, group: &GroupId, count: i64, time: Micros) {
+    {
+      let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      if let Some(item) = state.items.get_mut(group) {
+        item.read_state.get_or_insert_default().unread_subscribed_topic_count = Some(count);
+      }
+      if count == 0
+        && let Some(history) = state.histories.get_mut(group)
+      {
+        history.note_follows_read(None, time);
+      }
+    }
+    self.update_group(group, |group| group.unread_kinds.followed = count > 0);
   }
 
   /// Marks a held message starred or not and tells the UI.
@@ -3059,8 +3240,9 @@ impl Engine {
       .topics
       .iter()
       .map(|topic| {
-        let messages = topic.replies.iter().filter_map(|message| convert::message(message, &users));
-        (convert::topic_time(topic), messages.map(Arc::new).collect())
+        let mut messages = Vec::with_capacity(topic.replies.len());
+        threads::append_topic(&mut messages, topic, &users);
+        (convert::topic_time(topic), messages)
       })
       .collect();
     topics.sort_by_key(|(time, _)| *time);
@@ -3159,8 +3341,12 @@ impl Engine {
         && let Some(message) = convert::message(posted, &users)
       {
         // A new message may bring a hidden conversation back; the server's list says whether it did.
-        if !self.upsert_listed(Arc::new(message), posted.local_id.as_deref()) {
+        let message = Arc::new(message);
+        if !self.upsert_listed(Arc::clone(&message), posted.local_id.as_deref()) {
           self.queue_world_refresh();
+        }
+        if message.reply && message.sender_id != me {
+          self.learn_follow(&message);
         }
       }
       if let Some(deleted) = &body.message_deleted {
@@ -3193,15 +3379,22 @@ impl Engine {
         }
         let marked_unread = mark.unwrap_or(0) > 0;
         let me = me.as_str();
+        // Read further but not to the end: what is still unread is the list's to tell.
+        let mut partly = false;
         self.update_group(&group, |group| {
-          let read = group.last_read_time.max(read_time.unwrap_or(0));
+          let before = group.last_read_time;
+          let read = before.max(read_time.unwrap_or(0));
           group.last_read_time = convert::marked_cursor(read, mark.unwrap_or(0));
           let newer = group
             .snippet
             .as_ref()
             .is_some_and(|snippet| snippet.time > group.last_read_time && snippet.sender_id != me);
           group.unread = marked_unread || newer;
+          partly = group.unread && group.last_read_time > before;
         });
+        if partly {
+          self.queue_world_refresh();
+        }
       }
       if let Some(marked) = &body.mark_as_unread_event {
         let group = marked
@@ -3222,6 +3415,28 @@ impl Engine {
             });
           }
         }
+      }
+      if let Some(viewed) = &body.topic_viewed {
+        let time = viewed.view_time.unwrap_or(0);
+        self.on_thread_state(viewed.topic_id.as_ref(), |history, topic| {
+          history.note_follows_read(Some(topic), time);
+        });
+      }
+      if let Some(label) = &body.topic_label_event {
+        // Followed or not is unknown again until a page tells.
+        self.on_thread_state(label.topic_id.as_ref(), |history, topic| {
+          history.follows.remove(topic);
+        });
+      }
+      if let Some(counted) = &body.group_unread_subscribed_topic_count_updated_event
+        && let Some(count) = counted.unread_subscribed_topic_count
+        && let Some(group) = counted
+          .group_id
+          .as_ref()
+          .and_then(convert::group_id)
+          .or_else(|| event_group.clone())
+      {
+        self.on_followed_count(&group, count, counted.update_timestamp.unwrap_or(0));
       }
       if let Some(typing) = &body.typing_state_changed_event {
         self.on_typing(typing);
@@ -4727,16 +4942,17 @@ impl Engine {
   }
 }
 
-fn proto_message_id(group: &GroupId, topic_id: &str, message_id: &str) -> proto::MessageId {
-  proto::MessageId {
-    parent_id: Some(proto::MessageParentId {
-      topic_id: Some(proto::TopicId {
-        group_id: Some(convert::proto_group_id(group)),
-        topic_id: Some(topic_id.to_string()),
-      }),
+fn message_parent(group: &GroupId, topic_id: String) -> proto::MessageParentId {
+  proto::MessageParentId {
+    topic_id: Some(proto::TopicId {
+      group_id: Some(convert::proto_group_id(group)),
+      topic_id: Some(topic_id),
     }),
-    message_id: Some(message_id.to_string()),
   }
+}
+
+fn proto_message_id(group: &GroupId, topic_id: &str, message_id: &str) -> proto::MessageId {
+  wire_message_id(group, topic_id.to_owned(), message_id.to_owned())
 }
 
 /// The link of the meeting a video call answer holds.
@@ -5246,6 +5462,7 @@ fn created_group(id: GroupId, member_ids: Vec<String>, me: &str, users: &convert
     last_read_time: now,
     unread: false,
     mentioned: false,
+    unread_kinds: UnreadKinds::default(),
     pinned: false,
     muted: false,
     notify: Notify::All,
@@ -5284,12 +5501,7 @@ fn page_group_id(group: &GroupId) -> serde_json::Value {
 /// A message's id on the wire: the message inside its topic inside its conversation.
 fn wire_message_id(group: &GroupId, topic_id: String, message_id: String) -> proto::MessageId {
   proto::MessageId {
-    parent_id: Some(proto::MessageParentId {
-      topic_id: Some(proto::TopicId {
-        group_id: Some(convert::proto_group_id(group)),
-        topic_id: Some(topic_id),
-      }),
-    }),
+    parent_id: Some(message_parent(group, topic_id)),
     message_id: Some(message_id),
   }
 }
@@ -5777,6 +5989,7 @@ mod tests {
       id: id.into(),
       topic_id: topic.into(),
       reply: id != topic,
+      thread_summary: None,
       group: GroupId::Space("AAAA".into()),
       sender_id: "u1".into(),
       sender_name: "Jordan Park".into(),
@@ -5849,6 +6062,12 @@ mod tests {
     std::sync::Arc::new(message)
   }
 
+  /// `settle_mention` with the read cursor where it was, for a group known to be mentioned or not.
+  fn settle(group: &mut crate::model::Group, known: bool, history: Option<&super::History>) {
+    group.mentioned = known;
+    super::settle_mention(group, true, history, "me");
+  }
+
   fn unread_group(read: i64) -> crate::model::Group {
     let mut group = super::created_group(GroupId::Dm("DM1".into()), Vec::new(), "me", &Users::default());
     group.unread = true;
@@ -5859,13 +6078,13 @@ mod tests {
   #[test]
   fn the_mention_mark_holds_only_while_unread() {
     let mut group = unread_group(100);
-    super::settle_mention(&mut group, true, None, "me");
+    settle(&mut group, true, None);
     assert!(group.mentioned, "a mention the stream told stays while unread");
     group.unread = false;
-    super::settle_mention(&mut group, true, None, "me");
+    settle(&mut group, true, None);
     assert!(!group.mentioned, "read clears it");
     let mut group = unread_group(100);
-    super::settle_mention(&mut group, false, None, "me");
+    settle(&mut group, false, None);
     assert!(!group.mentioned, "nothing known, nothing held: plain unread");
   }
 
@@ -5879,10 +6098,10 @@ mod tests {
     };
     let history = loaded(vec![posted("m1", "m1", 100), mentioning("m2", 200, Some("me"))]);
     let mut group = unread_group(150);
-    super::settle_mention(&mut group, false, Some(&history), "me");
+    settle(&mut group, false, Some(&history));
     assert!(group.mentioned, "an unread mention held");
     let mut group = unread_group(250);
-    super::settle_mention(&mut group, true, Some(&history), "me");
+    settle(&mut group, true, Some(&history));
     assert!(
       !group.mentioned,
       "the mention was read: the whole history overrides what was known"
@@ -5890,15 +6109,15 @@ mod tests {
 
     let others = loaded(vec![mentioning("m1", 200, Some("rbrooks")), posted("m2", "m2", 300)]);
     let mut group = unread_group(150);
-    super::settle_mention(&mut group, false, Some(&others), "me");
+    settle(&mut group, false, Some(&others));
     assert!(!group.mentioned, "someone else mentioned");
     let mut own = (*mentioning("m1", 200, None)).clone();
     own.sender_id = "me".into();
     let mine = loaded(vec![std::sync::Arc::new(own)]);
-    super::settle_mention(&mut group, false, Some(&mine), "me");
+    settle(&mut group, false, Some(&mine));
     assert!(!group.mentioned, "the user's own @all");
     let everyone = loaded(vec![mentioning("m1", 200, None)]);
-    super::settle_mention(&mut group, false, Some(&everyone), "me");
+    settle(&mut group, false, Some(&everyone));
     assert!(group.mentioned, "@all from someone else");
 
     // A history that starts after the read cursor, or one not loaded, cannot rule a known mention out.
@@ -5906,15 +6125,158 @@ mod tests {
     partial.reached_start = false;
     partial.anchor = 400;
     let mut group = unread_group(150);
-    super::settle_mention(&mut group, true, Some(&partial), "me");
+    settle(&mut group, true, Some(&partial));
     assert!(group.mentioned, "a later message without a mention keeps the earlier one");
     let stale = super::History {
       messages: vec![posted("m3", "m3", 400)],
       reached_start: true,
       ..Default::default()
     };
-    super::settle_mention(&mut group, true, Some(&stale), "me");
+    settle(&mut group, true, Some(&stale));
     assert!(group.mentioned, "a history the stream may have missed messages of");
+  }
+
+  /// A `list_topics` topic as the server sends it with the user's read state, `followed` or not.
+  fn wire_topic(id: &str, read: i64, followed: bool) -> crate::proto::Topic {
+    use crate::proto::topic_label_id::TopicLabelType;
+    let label = crate::proto::TopicLabelId {
+      topic_label_type: Some(TopicLabelType::ThreadFollowed as i32),
+      ..Default::default()
+    };
+    crate::proto::Topic {
+      id: Some(crate::proto::TopicId {
+        topic_id: Some(id.into()),
+        ..Default::default()
+      }),
+      topic_read_state: Some(crate::proto::TopicReadState {
+        last_read_time: Some(read),
+        topic_label_id: followed.then_some(label).into_iter().collect(),
+        ..Default::default()
+      }),
+      ..Default::default()
+    }
+  }
+
+  /// `direct`, `main`, and `followed` of a group.
+  const fn kinds(group: &crate::model::Group) -> (bool, bool, bool) {
+    let kinds = group.unread_kinds;
+    (kinds.direct, kinds.main, kinds.followed)
+  }
+
+  #[test]
+  fn a_held_history_tells_what_the_unread_messages_are() {
+    let history = |messages| super::History {
+      messages,
+      reached_start: true,
+      fetched: true,
+      ..Default::default()
+    };
+    let settled = |messages| {
+      let mut group = unread_group(150);
+      super::settle_mention(&mut group, true, Some(&history(messages)), "me");
+      (group.mentioned, kinds(&group))
+    };
+    assert_eq!(settled(vec![posted("m1", "m1", 200)]), (false, (false, true, false)), "a post");
+    assert_eq!(
+      settled(vec![posted("m1", "m1", 100), posted("r1", "m1", 200)]),
+      (false, (false, false, false)),
+      "a reply in a thread nothing is known of"
+    );
+    assert_eq!(
+      settled(vec![mentioning("m1", 200, None)]),
+      (true, (false, true, false)),
+      "@all is not by name"
+    );
+    assert_eq!(
+      settled(vec![mentioning("m1", 200, Some("me")), posted("m2", "m2", 300)]),
+      (true, (true, true, false)),
+      "by name, then a plain message"
+    );
+    assert_eq!(
+      settled(vec![mentioning("m1", 200, Some("rbrooks"))]),
+      (false, (false, true, false)),
+      "someone else"
+    );
+  }
+
+  #[test]
+  fn what_the_stream_told_stays_until_the_read_cursor_moves_on() {
+    let mut group = unread_group(150);
+    group.note_unread(&mentioning("m1", 200, Some("me")), "me");
+    super::settle_mention(&mut group, true, None, "me");
+    group.note_unread(&posted("r1", "m1", 300), "me");
+    super::settle_mention(&mut group, true, None, "me");
+    assert_eq!((group.mentioned, kinds(&group)), (true, (true, true, false)));
+    super::settle_mention(&mut group, false, None, "me");
+    assert_eq!((group.mentioned, kinds(&group)), (false, (false, false, false)));
+  }
+
+  #[test]
+  fn only_an_unread_reply_in_a_followed_thread_is_a_followed_one() {
+    let mut history = super::History {
+      messages: vec![posted("m1", "m1", 100), posted("r1", "m1", 200), posted("r2", "m2", 210)],
+      reached_start: true,
+      fetched: true,
+      ..Default::default()
+    };
+    let settled = |history: &super::History| {
+      let mut group = unread_group(150);
+      super::settle_mention(&mut group, true, Some(history), "me");
+      kinds(&group)
+    };
+    history.note_follows(&[wire_topic("m1", 120, false), wire_topic("m2", 120, false)]);
+    assert_eq!(settled(&history), (false, false, false), "neither is followed");
+    history.note_follows(&[wire_topic("m1", 120, true)]);
+    assert_eq!(settled(&history), (false, false, true), "one is");
+    history.note_follows_read(Some("m2"), 300);
+    assert_eq!(settled(&history), (false, false, true), "the other thread was read");
+    history.note_follows_read(Some("m1"), 200);
+    assert_eq!(settled(&history), (false, false, false), "read in its thread");
+  }
+
+  #[test]
+  fn the_servers_followed_count_outlives_a_history_until_the_conversation_is_read() {
+    let history = super::History {
+      messages: vec![posted("m1", "m1", 200)],
+      reached_start: true,
+      fetched: true,
+      ..Default::default()
+    };
+    let mut group = unread_group(150);
+    group.unread_kinds.followed = true;
+    super::settle_mention(&mut group, true, Some(&history), "me");
+    assert_eq!(kinds(&group), (false, true, true));
+    group.unread = false;
+    super::settle_mention(&mut group, true, Some(&history), "me");
+    assert_eq!(kinds(&group), (false, false, false));
+  }
+
+  #[test]
+  fn a_reply_asks_for_its_follow_state_only_when_that_decides_the_mark() {
+    use crate::model::Notify;
+    let reply = posted("r1", "m1", 200);
+    let asks = |notify, history: Option<&super::History>| {
+      let mut group = unread_group(150);
+      group.notify = notify;
+      super::needs_follow(&group, history, &reply)
+    };
+    assert!(asks(Notify::Mentions, None) && asks(Notify::MainConversations, None));
+    assert!(!asks(Notify::All, None) && !asks(Notify::Off, None));
+    let mut history = super::History::default();
+    assert!(asks(Notify::Mentions, Some(&history)), "a thread no page told of");
+    history.note_follows(&[wire_topic("m1", 0, false)]);
+    assert!(!asks(Notify::Mentions, Some(&history)), "known as not followed");
+    // The user's own reply can follow the thread, so it is asked again.
+    let mut own = (*reply).clone();
+    own.sender_id = "me".into();
+    history.note_joined(&own, "me");
+    assert!(asks(Notify::Mentions, Some(&history)));
+
+    let mut group = unread_group(150);
+    group.notify = Notify::Mentions;
+    assert!(!super::needs_follow(&group, None, &posted("m1", "m1", 200)), "not a reply");
+    group.mentioned = true;
+    assert!(!super::needs_follow(&group, None, &reply), "marked already");
   }
 
   #[test]
