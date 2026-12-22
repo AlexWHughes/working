@@ -458,7 +458,7 @@ fn react_star_edit_delete_and_read() {
     group: group.clone(),
     topic_id: first.topic_id.clone(),
     message_id: first.id.clone(),
-    emoji: "🎉".into(),
+    reaction: Reaction::named("🎉"),
     add: true,
   });
   demo.handle(Command::Star {
@@ -1669,7 +1669,7 @@ fn reactors_honor_count_and_mine_and_stay_the_same() {
           group: group.clone(),
           topic_id: message.topic_id.clone(),
           message_id: message.id.clone(),
-          emoji: reaction.emoji.clone(),
+          reaction: reaction.clone(),
         });
         let answer = drain(&events);
         let [Event::Reactors { users: Some(users), .. }] = answer.as_slice() else {

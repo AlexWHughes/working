@@ -110,8 +110,25 @@ fn ranges(text: &str) -> Vec<Range<usize>> {
     .collect()
 }
 
+/// Lay search hits over styled text without losing the runs on either side or the font, underline, or weight inside.
+pub fn overlay_highlights(
+  base: &[(Range<usize>, HighlightStyle)],
+  hits: &[(Range<usize>, HighlightStyle)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+  pieces(base, hits)
+    .into_iter()
+    .filter_map(|piece| {
+      let style = match (holder(base, &piece), holder(hits, &piece)) {
+        (Some(style), Some(hit)) => style.highlight(*hit),
+        (Some(style), None) | (None, Some(style)) => *style,
+        (None, None) => return None,
+      };
+      Some((piece, style))
+    })
+    .collect()
+}
+
 /// Every boundary of `a` and `b`, sorted, as consecutive pairs.
-#[cfg(target_os = "linux")]
 fn pieces<T, U>(a: &[(Range<usize>, T)], b: &[(Range<usize>, U)]) -> Vec<Range<usize>> {
   let mut bounds: Vec<usize> = a
     .iter()
@@ -125,7 +142,6 @@ fn pieces<T, U>(a: &[(Range<usize>, T)], b: &[(Range<usize>, U)]) -> Vec<Range<u
 }
 
 /// The entry of `ranges` (sorted, not overlapping) that holds `piece`, which crosses none of their boundaries.
-#[cfg(target_os = "linux")]
 fn holder<'a, T>(ranges: &'a [(Range<usize>, T)], piece: &Range<usize>) -> Option<&'a T> {
   let ix = ranges.partition_point(|(range, _)| range.end <= piece.start);
   ranges

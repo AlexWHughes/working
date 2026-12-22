@@ -83,6 +83,9 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
 - A webhook message names itself on `Message.app_profile` (field 16: `displayname`, `avatar_url`); `creator` stays the generic bot. A quote does the same on `QuotedMessageMetadata.app_profile` (field 9).
 - A membership system line is built from the `MEMBERSHIP_CHANGED` annotation (`initiator_profile`, `affected_member_profiles`); the server's `text_body` is the generic "Updated room membership."
 - A custom emoji is U+FFFD in `text_body` with a `CUSTOM_EMOJI` annotation (range start 0 length 1). The image is `ephemeral_url` when present, else `https://chat.google.com/api/get_custom_emoji_image?custom_emoji_read_token=` plus the token and `&sz=s64`. `update_reaction` and `list_reactors` send the custom emoji's uuid, shortcode, and read token.
+  - `Message::text` shows the shortcode in place of the placeholder, and `SpanKind::CustomEmoji::wire` keeps the placeholder and the annotation. An annotation that overlaps one before it, or reaches outside the text, is left out.
+  - An edit sends the kept annotation back over the placeholder, with every offset counted on the text sent (`convert::edited_body`). `markup::reparse` finds the emoji by whole shortcode: one that was changed or removed goes out as text, and so does a shortcode typed beside the ones the message had.
+  - A quote or forward sends the original's id, not its text, so nothing of its emoji goes out.
 - Tombstones: a deleted message comes in `list_topics` as `Message.tombstone_metadata` (field 32; no text, no creator; type 1 for author-deleted), which `convert::message` makes a system line.
 - A tombstone's topic has `sort_time` zero, so `convert::topic_time` sorts it by `create_time_usec`.
 - `MessageDeletedEvent.tombstone_message` replaces a held message (not seen live).
@@ -110,7 +113,9 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
 
 ## Reactors (`Command::LoadReactors`)
 
-- `list_reactors` via `Http::api`: `ListReactorsRequest` with the message id and emoji (`engine::wire_message_id`, `wire_emoji`, as `Command::React`), followed while `next_page_token` is non-empty. A custom emoji goes as uuid, shortcode, and read token from the held reaction.
+- `list_reactors` via `Http::api`: `ListReactorsRequest` with the message id and emoji (`engine::wire_message_id`, `wire_emoji`, as `Command::React`), followed while `next_page_token` is non-empty.
+- Both commands carry the `Reaction` the asker saw, so neither needs the message in a loaded history. A custom emoji goes as uuid, shortcode, and read token; one without its uuid or token (`Reaction::is_known`) is refused before the request and before the reaction shows, never sent as Unicode.
+- A stream event that leaves out a custom emoji's uuid, token, or image keeps the ones held.
 - Each reactor is a bare `UserId` resolved from the users map; unknown ids looked up with `fetch_users`; people without a name left out; the signed-in user listed when they reacted.
 - One `Event::Reactors` per command, server order, `users: None` on failure (cause to the log). Not on disk.
 - Demo: `count` members, demo user first exactly when `Reaction::mine` (`demo::reactor_ids`).

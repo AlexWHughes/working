@@ -22,6 +22,7 @@ Tool names, arguments, defaults, and refusal texts live in each tool's schema an
   - `send_message` goes only to a conversation read with `read_conversation` since the last send.
   - It remembers the messages `read_conversation` showed (16 conversations, 2000 messages each), since reading does not load a history into the engine.
   - A message tool takes the engine's copy, else the remembered one, else refuses and asks for a read. A change to a message forgets its remembered copy.
+  - A custom emoji is named by its shortcode and sent with the uuid and read token of the reaction on the message: the engine's copy, else the remembered one when the engine's came without them. With neither, as for the first reaction with it, the tool refuses.
 
 ## Meet call tools
 

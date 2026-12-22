@@ -656,13 +656,16 @@ fn launch(b: &mut Builder) {
   let mut created = chat.post(&diego, 9 * DAY, "Diego Alvarez created this space.");
   created.system = true;
   chat.add(created);
-  let mut added = chat.post(&diego, 9 * DAY - MINUTE, "Diego Alvarez added Riley Brooks");
+  let mut added = chat.post(&diego, 9 * DAY - MINUTE, "Diego Alvarez added Riley Brooks and Design team");
   added.system = true;
   chat.add(added);
   let webhook = b.user(WEBHOOK_BOT);
   let mut alert = chat.post(&webhook, 8 * DAY, "Launch checklist is ready for review.");
   alert.sender_name = "Launch alerts".into();
   chat.add(alert);
+  let mut review = chat.post(&webhook, 8 * DAY - MINUTE, "All links in the checklist passed.");
+  review.sender_name = "Link checker".into();
+  chat.add(review);
 
   let (text, spans) = bullets(
     "Launch plan for next Tuesday:",
@@ -701,17 +704,7 @@ fn launch(b: &mut Builder) {
   shots.attachments = vec![image(&HERO_LIGHT, "hero-light.jpg"), image(&HERO_DARK, "hero-dark.jpg")];
   chat.add(shots);
 
-  let party = "demo:emoji/launch-party.png";
-  let mut cheer = chat.post(&riley, DAY + HOUR, ":launch-party: doors open in ten.");
-  cheer.spans = vec![Span {
-    range: 0..":launch-party:".len(),
-    kind: SpanKind::CustomEmoji {
-      url: party.into(),
-      shortcode: ":launch-party:".into(),
-    },
-  }];
-  cheer.reactions = vec![custom_react(":launch-party:", party, 3, false)];
-  chat.add(cheer);
+  launch_checklist(&mut chat, &me);
 
   let mut mention = chat.post(&jordan, 5 * HOUR, "@Avery Morgan can you confirm the press embargo time?");
   mention.spans = marks(&mention.text.clone(), &[("@Avery Morgan", SpanKind::Mention(ME.into()))]);
@@ -743,6 +736,30 @@ fn launch(b: &mut Builder) {
     chat,
     3,
   );
+}
+
+fn launch_checklist(chat: &mut Chat, me: &User) {
+  let party = "demo:emoji/launch-party.png";
+  let mut cheer = chat.post(me, DAY + HOUR, "Doors open in ten.\nLaunch :launch-party: checklist");
+  cheer.spans = marks(
+    &cheer.text,
+    &[
+      (
+        "Launch :launch-party: checklist",
+        SpanKind::Link("https://docs.example.com/launch".into()),
+      ),
+      (
+        ":launch-party:",
+        SpanKind::CustomEmoji {
+          url: party.into(),
+          shortcode: ":launch-party:".into(),
+          wire: None,
+        },
+      ),
+    ],
+  );
+  cheer.reactions = vec![custom_react(":launch-party:", party, 3, false)];
+  chat.add(cheer);
 }
 
 /// A long, muted space with one unread message and no mention: enough messages to page through older history. Its

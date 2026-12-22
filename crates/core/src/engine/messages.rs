@@ -10,13 +10,14 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 
 use super::{
-  Carried, Engine, click_card_request, local_attachment, now_micros, proto_message_id, star_request, wire_emoji,
-  wire_message_id,
+  Carried, Engine, click_card_request, local_attachment, now_micros, proto_message_id, reaction_request, star_request,
 };
 use crate::convert;
 use crate::http::request_header;
-use crate::markup;
-use crate::model::{CardAction, Chip, ChipKind, GroupId, Message, Micros, Quote, QuoteOrigin};
+use crate::markup::{self, Parsed};
+use crate::model::{
+  CardAction, Chip, ChipKind, GroupId, Message, Micros, Quote, QuoteOrigin, Reaction, toggle_reaction,
+};
 use crate::proto;
 
 /// What a write answers under `WORKING_READONLY=1`.
@@ -128,19 +129,7 @@ impl Engine {
     });
     async move {
       let Some(typed) = typed else { bail!(READ_ONLY) };
-      let mut annotations = convert::chip_annotations(&typed.text, &typed.chips);
-      annotations.extend(convert::format_annotations(&typed.text, &typed.spans));
-      let request = proto::EditMessageRequest {
-        request_header: Some(request_header()),
-        id: Some(proto_message_id(&group, &original.topic_id, &original.id)),
-        annotations,
-        text_body: Some(typed.text),
-        message_info: Some(proto::MessageInfo {
-          accept_format_annotations: Some(true),
-          ..Default::default()
-        }),
-        ..Default::default()
-      };
+      let request = edit_request(&group, &original, typed);
       let result = engine.http.api::<_, proto::EditMessageResponse>("edit_message", &request).await;
       let answered = result.as_ref().ok().and_then(|response| response.message.as_ref());
       let converted = answered.and_then(|message| convert::message(message, &engine.users()));
@@ -170,46 +159,33 @@ impl Engine {
     Ok(())
   }
 
-  /// Adds or takes back the user's `emoji` reaction, shown at once and put back when the server refuses it.
+  /// Adds or takes back the user's `reaction`, shown at once and put back when the server refuses it. A custom emoji
+  /// Google Chat could not be told of is refused before anything shows.
   pub(crate) fn react(
     self: &Arc<Self>,
     group: GroupId,
     topic_id: String,
     message_id: String,
-    emoji: String,
+    reaction: Reaction,
     add: bool,
   ) -> impl Future<Output = Result<()>> + Send + 'static {
     let engine = Arc::clone(self);
-    let held = self.held_reaction(&group, &message_id, &emoji);
-    let wire = wire_emoji(&emoji, held.as_ref());
-    let me = (!self.readonly).then(|| {
-      let me = self.me_id();
-      self.apply_reaction(&group, &message_id, &emoji, &me, add);
-      me
-    });
+    let request = if self.readonly {
+      Err(anyhow!(READ_ONLY))
+    } else {
+      reaction_request(&group, topic_id, message_id.clone(), &reaction, add)
+    };
+    if request.is_ok() {
+      self.change_reactions(&group, &message_id, |held| toggle_reaction(held, &reaction, true, add));
+    }
     async move {
-      let Some(me) = me else { bail!(READ_ONLY) };
-      let request = proto::UpdateReactionRequest {
-        request_header: Some(request_header()),
-        message_id: Some(wire_message_id(&group, topic_id, message_id.clone())),
-        emoji: Some(wire),
-        option: Some(
-          (if add {
-            proto::ReactionOption::Add
-          } else {
-            proto::ReactionOption::Remove
-          }) as i32,
-        ),
-      };
+      let request = request?;
       let result = engine
         .http
         .api::<_, proto::UpdateReactionResponse>("update_reaction", &request)
         .await;
       if result.is_err() {
-        engine.apply_reaction(&group, &message_id, &emoji, &me, !add);
-        if let Some(held) = held.as_ref() {
-          engine.restore_custom_reaction(&group, &message_id, held);
-        }
+        engine.change_reactions(&group, &message_id, |held| toggle_reaction(held, &reaction, true, !add));
       }
       result.map(|_| ())
     }
@@ -374,5 +350,162 @@ impl Engine {
       }
       result
     }
+  }
+}
+
+/// The request that replaces the text of `original`, a message of `group`, with `typed`.
+fn edit_request(group: &GroupId, original: &Message, typed: Parsed) -> proto::EditMessageRequest {
+  let (text_body, annotations) = convert::edited_body(typed);
+  proto::EditMessageRequest {
+    request_header: Some(request_header()),
+    id: Some(proto_message_id(group, &original.topic_id, &original.id)),
+    annotations,
+    text_body: Some(text_body),
+    message_info: Some(proto::MessageInfo {
+      accept_format_annotations: Some(true),
+      ..Default::default()
+    }),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use prost::Message as _;
+
+  use super::{edit_request, proto_message_id};
+  use crate::convert::{self, Users};
+  use crate::markup::{as_typed, reparse};
+  use crate::model::{Chip, ChipKind, GroupId, Message, SpanKind};
+  use crate::proto;
+
+  const MENTION: &str = "@Riley Brooks";
+
+  fn space() -> GroupId {
+    GroupId::Space("launch".into())
+  }
+
+  /// A custom emoji as Chat annotates it, at the UTF-16 offset `start`.
+  fn emoji(start: i32, name: &str) -> proto::Annotation {
+    proto::Annotation {
+      r#type: Some(proto::AnnotationType::CustomEmoji as i32),
+      start_index: Some(start),
+      length: Some(1),
+      unique_id: Some(format!("annotation-{name}")),
+      custom_emoji_metadata: Some(proto::CustomEmojiMetadata {
+        custom_emoji: Some(proto::CustomEmoji {
+          uuid: Some(format!("uuid-{name}")),
+          shortcode: Some(format!(":{name}:")),
+          blob_id: Some(format!("blob-{name}")),
+          read_token: Some(format!("token-{name}")),
+          content_type: Some("image/png".into()),
+          ..Default::default()
+        }),
+      }),
+      ..Default::default()
+    }
+  }
+
+  fn received(text: &str, annotations: Vec<proto::Annotation>) -> Message {
+    let wire = proto::Message {
+      id: Some(proto_message_id(&space(), "topic-1", "message-1")),
+      text_body: Some(text.into()),
+      annotations,
+      ..Default::default()
+    };
+    convert::message(&wire, &Users::default()).expect("the message")
+  }
+
+  /// The text and annotations the server decodes after `original` is changed to `text`, any `MENTION` in it a mention.
+  fn sent(original: &Message, text: &str) -> (String, Vec<proto::Annotation>) {
+    let chips: Vec<Chip> = text
+      .match_indices(MENTION)
+      .map(|(start, name)| Chip {
+        range: start..start + name.len(),
+        kind: ChipKind::Mention { user_id: "riley".into(), bot: false },
+      })
+      .collect();
+    let typed = reparse(&original.text, &original.spans, text, &chips);
+    let bytes = edit_request(&space(), original, typed).encode_to_vec();
+    let request = proto::EditMessageRequest::decode(bytes.as_slice()).expect("the request");
+    (request.text_body.unwrap_or_default(), request.annotations)
+  }
+
+  /// The kind, start, and length of each annotation.
+  fn places(annotations: &[proto::Annotation]) -> Vec<(i32, i32, i32)> {
+    annotations
+      .iter()
+      .map(|annotation| {
+        (
+          annotation.r#type.unwrap_or_default(),
+          annotation.start_index.unwrap_or_default(),
+          annotation.length.unwrap_or_default(),
+        )
+      })
+      .collect()
+  }
+
+  #[test]
+  fn an_edit_sends_the_custom_emoji_back_as_they_came() {
+    let original = received("🔥 \u{FFFD} é \u{FFFD} @Riley Brooks", vec![emoji(3, "ship"), emoji(7, "ship")]);
+    assert_eq!(original.text, "🔥 :ship: é :ship: @Riley Brooks");
+    let (text, annotations) = sent(&original, "😀🔥 *so* :ship: é :ship: @Riley Brooks, go");
+    assert_eq!(text, "😀🔥 so \u{FFFD} é \u{FFFD} @Riley Brooks, go");
+    let (mention, format) = (
+      proto::AnnotationType::UserMention as i32,
+      proto::AnnotationType::FormatData as i32,
+    );
+    assert_eq!(places(&annotations[..2]), [(mention, 14, 13), (format, 5, 2)]);
+    assert_eq!(annotations[2..], [emoji(8, "ship"), emoji(12, "ship")]);
+  }
+
+  #[test]
+  fn an_edit_of_an_unchanged_message_sends_the_same_body() {
+    let wire = vec![emoji(0, "ship"), emoji(1, "big_ship")];
+    let original = received("\u{FFFD}\u{FFFD} é", wire.clone());
+    let typed = as_typed(&original.text, &original.spans).text;
+    assert_eq!(typed, ":ship::big_ship: é");
+    assert_eq!(sent(&original, &typed), ("\u{FFFD}\u{FFFD} é".to_string(), wire));
+  }
+
+  #[test]
+  fn a_changed_or_removed_shortcode_takes_its_image_with_it() {
+    let original = received("\u{FFFD} \u{FFFD} ok", vec![emoji(0, "ship"), emoji(2, "tada-cat")]);
+    assert_eq!(
+      sent(&original, ":shop: :tada-cat: ok"),
+      (":shop: \u{FFFD} ok".to_string(), vec![emoji(7, "tada-cat")])
+    );
+    assert_eq!(
+      sent(&original, "é :tada-cat: ok"),
+      ("é \u{FFFD} ok".to_string(), vec![emoji(2, "tada-cat")])
+    );
+    assert_eq!(sent(&original, "ok"), ("ok".to_string(), Vec::new()));
+  }
+
+  #[test]
+  fn an_emoji_without_an_image_or_a_shortcode_still_goes_back() {
+    let mut bare = emoji(0, "ship");
+    bare.custom_emoji_metadata = Some(proto::CustomEmojiMetadata {
+      custom_emoji: Some(proto::CustomEmoji {
+        uuid: Some("uuid-ship".into()),
+        ..Default::default()
+      }),
+    });
+    let original = received("\u{FFFD} go", vec![bare.clone()]);
+    assert_eq!(original.text, "\u{FFFD} go");
+    assert_eq!(sent(&original, "\u{FFFD} go now"), ("\u{FFFD} go now".to_string(), vec![bare]));
+  }
+
+  #[test]
+  fn the_cache_keeps_the_emoji_and_reads_one_saved_without_it() {
+    let original = received("\u{FFFD} go", vec![emoji(0, "ship")]);
+    let json = serde_json::to_string(&original).expect("json");
+    let cached: Message = serde_json::from_str(&json).expect("the cached message");
+    assert_eq!(
+      sent(&cached, "é :ship: go"),
+      ("é \u{FFFD} go".to_string(), vec![emoji(2, "ship")])
+    );
+    let kind: SpanKind =
+      serde_json::from_str(r#"{"CustomEmoji":{"url":"","shortcode":":ship:"}}"#).expect("the older span");
+    assert!(matches!(kind, SpanKind::CustomEmoji { wire: None, .. }));
   }
 }

@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gchat_core::{Command, Core, Draft, Group, GroupKind, Message, Micros, Quoting, ReadReceipt, SlashCommand, User};
+use gchat_core::{
+  Command, Core, Draft, Group, GroupKind, Message, Micros, Quoting, Reaction, ReadReceipt, SlashCommand, User,
+};
 use gpui_kit::component::input::{
   Input, InputContent, InputEvent, InputState, MoveUp, Paste, RopeExt as _, Textarea, TextareaState,
 };
@@ -906,10 +908,10 @@ impl ConversationView {
   }
 
   /// Takes the core's answer to `Command::LoadReactors` for a message here; the tooltip showing it redraws.
-  pub fn set_reactors(&self, message_id: &str, emoji: &str, users: Option<Arc<Vec<User>>>, cx: &mut App) {
+  pub fn set_reactors(&self, message_id: &str, reaction: &Reaction, users: Option<Arc<Vec<User>>>, cx: &mut App) {
     self
       .reactors
-      .update(cx, |reactors, cx| reactors.answer(message_id, emoji, users, cx));
+      .update(cx, |reactors, cx| reactors.answer(message_id, reaction, users, cx));
   }
 
   /// Takes who has read the conversation, and whether Google Chat has read receipts on in it: with them off, nobody's

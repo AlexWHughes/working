@@ -82,7 +82,7 @@ Geometry (the list measures a row once, so receipts take no part in row layout):
 
 ## Custom emoji
 
-- A custom emoji in a message or on a reaction draws its image through `Images` (`Core::fetch`). Until the image arrives, the shortcode shows.
+- Custom emoji keep their place in message text and reactions while the picture loads. Hover over one to see its shortcode. Find and Copy use the shortcode.
 
 ## Scroll handler and hover toolbar
 

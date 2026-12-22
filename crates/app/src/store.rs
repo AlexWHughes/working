@@ -1081,11 +1081,11 @@ impl Store {
             view.update(cx, |view, cx| view.set_slash_commands(commands, cx));
           }
         },
-        Event::Reactors { group, message_id, emoji, users } => {
+        Event::Reactors { group, message_id, reaction, users } => {
           if self.is_open(&group)
             && let Some(view) = &self.conv
           {
-            view.update(cx, |view, cx| view.set_reactors(&message_id, &emoji, users, cx));
+            view.update(cx, |view, cx| view.set_reactors(&message_id, &reaction, users, cx));
           }
         },
         Event::Sections(sections) => {
