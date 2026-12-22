@@ -40,6 +40,7 @@ use crate::model::{
   EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
   MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
   PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, Snippet, User,
+  toggle_reaction,
 };
 use crate::proto;
 
@@ -1939,16 +1940,22 @@ impl Engine {
         let starred = self.star(group, topic_id, message_id, starred);
         tokio::spawn(async move { engine.report(starred.await) });
       },
-      Command::React { group, topic_id, message_id, emoji, add } => {
+      Command::React {
+        group,
+        topic_id,
+        message_id,
+        reaction,
+        add,
+      } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the reaction was not sent.".into()));
         }
-        let reacted = self.react(group, topic_id, message_id, emoji, add);
+        let reacted = self.react(group, topic_id, message_id, reaction, add);
         tokio::spawn(async move { engine.report(reacted.await) });
       },
-      Command::LoadReactors { group, topic_id, message_id, emoji } => {
+      Command::LoadReactors { group, topic_id, message_id, reaction } => {
         tokio::spawn(async move {
-          let users = match engine.reactors(&group, &topic_id, &message_id, &emoji).await {
+          let users = match engine.reactors(&group, &topic_id, &message_id, &reaction).await {
             Ok(users) => Some(Arc::new(users)),
             Err(error) => {
               match error.downcast_ref::<SignedOut>() {
@@ -1958,7 +1965,7 @@ impl Engine {
               None
             },
           };
-          engine.emit(Event::Reactors { group, message_id, emoji, users });
+          engine.emit(Event::Reactors { group, message_id, reaction, users });
         });
       },
       Command::SetTyping { group, typing } => {
@@ -2632,18 +2639,11 @@ impl Engine {
     group: &GroupId,
     topic_id: &str,
     message_id: &str,
-    emoji: &str,
+    reaction: &Reaction,
   ) -> Result<Vec<User>> {
     let mut ids: Vec<String> = Vec::new();
-    let mut page_token: Option<String> = None;
+    let mut request = reactors_request(group, topic_id.to_string(), message_id.to_string(), reaction)?;
     loop {
-      let request = proto::ListReactorsRequest {
-        message_id: Some(wire_message_id(group, topic_id.to_string(), message_id.to_string())),
-        emoji: Some(wire_emoji(emoji)),
-        page_size: None,
-        page_token: page_token.clone(),
-        request_header: Some(request_header()),
-      };
       let response: proto::ListReactorsResponse = self.http.api("list_reactors", &request).await?;
       for id in response.reactors.into_iter().filter_map(|user| user.id) {
         if !ids.contains(&id) {
@@ -2652,7 +2652,7 @@ impl Engine {
       }
       match response.next_page_token.filter(|token| !token.is_empty()) {
         // A token the server already gave would loop forever.
-        Some(token) if page_token.as_ref() != Some(&token) => page_token = Some(token),
+        Some(token) if request.page_token.as_ref() != Some(&token) => request.page_token = Some(token),
         _ => break,
       }
     }
@@ -2843,7 +2843,7 @@ impl Engine {
   /// Puts a message in its conversation and tells the UI. Answers whether the conversation is in the list and not
   /// hidden. A conversation not loaded keeps its disk cache as it is: only a message being sent is held before it
   /// is loaded, in a partial history.
-  fn upsert_listed(&self, message: Arc<Message>, local_id: Option<&str>) -> bool {
+  fn upsert_listed(&self, mut message: Arc<Message>, local_id: Option<&str>) -> bool {
     let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let state = &mut *guard;
     let me_id = state.me_id();
@@ -2869,6 +2869,7 @@ impl Engine {
       is_new = by_id.is_none() && by_local.is_none();
       match (by_id, by_local) {
         (Some(index), stale_pending) => {
+          keep_custom_reactions(&mut message, &history.messages[index]);
           history.messages[index] = message.clone();
           // The stream confirmed it first; the pending copy is now a duplicate.
           if let Some(pending) = stale_pending.filter(|pending| *pending != index) {
@@ -2957,9 +2958,9 @@ impl Engine {
     });
   }
 
-  fn apply_reaction(&self, group: &GroupId, message_id: &str, emoji: &str, reactor: &str, add: bool) {
+  /// Changes the reactions of a held message with `change` and tells the UI, when it says something changed.
+  fn change_reactions(&self, group: &GroupId, message_id: &str, change: impl FnOnce(&mut Vec<Reaction>) -> bool) {
     let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mine = state.me.as_ref().is_some_and(|me| me.id == reactor);
     let Some(history) = state.histories.get_mut(group) else {
       return;
     };
@@ -2967,30 +2968,8 @@ impl Engine {
       return;
     };
     let mut message = (**slot).clone();
-    let index = message.reactions.iter().position(|reaction| reaction.emoji == emoji);
-    match (index, add) {
-      (Some(index), true) => {
-        let reaction = &mut message.reactions[index];
-        // The signed-in user's own reaction arrives twice: applied on click, then echoed by the stream.
-        if mine && reaction.mine {
-          return;
-        }
-        reaction.count += 1;
-        reaction.mine |= mine;
-      },
-      (None, true) => message.reactions.push(Reaction { emoji: emoji.to_string(), count: 1, mine }),
-      (Some(index), false) => {
-        let reaction = &mut message.reactions[index];
-        if mine && !reaction.mine {
-          return;
-        }
-        reaction.count = reaction.count.saturating_sub(1);
-        reaction.mine &= !mine;
-        if reaction.count == 0 {
-          message.reactions.remove(index);
-        }
-      },
-      (None, false) => return,
+    if !change(&mut message.reactions) {
+      return;
     }
     *slot = Arc::new(message);
     self.emit(Event::MessageUpsert {
@@ -3322,16 +3301,21 @@ impl Engine {
     let Some(group) = topic.and_then(|topic| topic.group_id.as_ref()).and_then(convert::group_id) else {
       return;
     };
-    let Some(emoji) = reaction.emoji.as_ref().and_then(convert::emoji_text) else {
+    let Some(seen) = reaction.emoji.as_ref().and_then(convert::reaction_emoji) else {
       return;
     };
-    let reactor = reaction
-      .reactor
-      .as_ref()
-      .and_then(|reactor| reactor.id.clone())
-      .unwrap_or_default();
+    let me = self.me_id();
+    let reactor = reaction.reactor.as_ref().and_then(|reactor| reactor.id.as_deref());
+    let mine = !me.is_empty() && reactor == Some(me.as_str());
     let add = reaction.option != Some(proto::ReactionOption::Remove as i32);
-    self.apply_reaction(&group, id.message_id.as_deref().unwrap_or_default(), &emoji, &reactor, add);
+    self.change_reactions(&group, id.message_id.as_deref().unwrap_or_default(), |reactions| {
+      let counted = toggle_reaction(reactions, &seen, mine, add);
+      let learned = reactions
+        .iter_mut()
+        .find(|held| held.same_emoji(&seen))
+        .is_some_and(|held| held.learn(&seen));
+      counted || learned
+    });
   }
 
   fn on_read_receipts(&self, changed: &proto::ReadReceiptChangedEvent, event_group: Option<&GroupId>) {
@@ -5310,11 +5294,84 @@ fn wire_message_id(group: &GroupId, topic_id: String, message_id: String) -> pro
   }
 }
 
-/// A reaction's emoji on the wire, as the model holds it: Unicode characters.
-fn wire_emoji(emoji: &str) -> proto::Emoji {
-  proto::Emoji {
-    unicode: Some(emoji.to_string()),
-    ..Default::default()
+/// `update_reaction` for the user's own `reaction` on a message. Refuses one Google Chat could not be told of.
+pub(crate) fn reaction_request(
+  group: &GroupId,
+  topic_id: String,
+  message_id: String,
+  reaction: &Reaction,
+  add: bool,
+) -> Result<proto::UpdateReactionRequest> {
+  let option = if add {
+    proto::ReactionOption::Add
+  } else {
+    proto::ReactionOption::Remove
+  };
+  Ok(proto::UpdateReactionRequest {
+    request_header: Some(request_header()),
+    message_id: Some(wire_message_id(group, topic_id, message_id)),
+    emoji: Some(wire_emoji(reaction)?),
+    option: Some(option as i32),
+  })
+}
+
+/// `list_reactors` for the first page of who gave `reaction`. Refuses one Google Chat could not be told of.
+pub(crate) fn reactors_request(
+  group: &GroupId,
+  topic_id: String,
+  message_id: String,
+  reaction: &Reaction,
+) -> Result<proto::ListReactorsRequest> {
+  Ok(proto::ListReactorsRequest {
+    message_id: Some(wire_message_id(group, topic_id, message_id)),
+    emoji: Some(wire_emoji(reaction)?),
+    page_size: None,
+    page_token: None,
+    request_header: Some(request_header()),
+  })
+}
+
+/// A reaction's emoji on the wire: Unicode characters, or a custom emoji by its uuid and read token. A shortcode
+/// without them is refused: as Unicode characters it would name no emoji.
+fn wire_emoji(reaction: &Reaction) -> Result<proto::Emoji> {
+  if !reaction.is_known() {
+    bail!("Working cannot tell which emoji {} is", reaction.emoji);
+  }
+  Ok(match (&reaction.custom_uuid, &reaction.custom_token) {
+    (Some(uuid), Some(token)) => proto::Emoji {
+      custom_emoji: Some(proto::CustomEmoji {
+        uuid: Some(uuid.clone()),
+        shortcode: Some(reaction.emoji.clone()),
+        read_token: Some(token.clone()),
+        ..Default::default()
+      }),
+      ..Default::default()
+    },
+    _ => proto::Emoji {
+      unicode: Some(reaction.emoji.clone()),
+      ..Default::default()
+    },
+  })
+}
+
+/// Gives the custom reactions of `message` that came without their uuid or token those `held`, the copy it takes the
+/// place of, has.
+fn keep_custom_reactions(message: &mut Arc<Message>, held: &Message) {
+  if message.reactions.iter().all(Reaction::is_known) {
+    return;
+  }
+  for reaction in &mut Arc::make_mut(message).reactions {
+    if !reaction.is_known()
+      && let Some(held) = held.reactions.iter().find(|held| held.same_emoji(reaction))
+    {
+      let mut full = Reaction {
+        count: reaction.count,
+        mine: reaction.mine,
+        ..held.clone()
+      };
+      full.learn(reaction);
+      *reaction = full;
+    }
   }
 }
 
@@ -5457,7 +5514,7 @@ mod tests {
   };
   use crate::convert::Users;
   use crate::model::GroupId;
-  use crate::model::{CardAction, User};
+  use crate::model::{CardAction, Reaction, User};
   use crate::proto;
   use std::path::Path;
 
@@ -5954,5 +6011,55 @@ mod tests {
       Some(&GroupId::Space("unread 16".into())),
       "the newest unread ones"
     );
+  }
+
+  #[test]
+  fn an_unidentified_custom_emoji_is_never_sent_as_unicode() {
+    let shortcode = Reaction::named(":launch-party:");
+    let partial = Reaction {
+      custom_uuid: Some("e1".into()),
+      ..shortcode.clone()
+    };
+    let pictured = Reaction {
+      image_url: Some("https://chat.example/party.png".into()),
+      ..shortcode.clone()
+    };
+    let group = GroupId::Dm("d".into());
+    for reaction in [shortcode, partial, pictured] {
+      assert!(super::reaction_request(&group, "t".into(), "m".into(), &reaction, true).is_err());
+      assert!(super::reactors_request(&group, "t".into(), "m".into(), &reaction).is_err());
+    }
+  }
+
+  #[test]
+  fn a_partial_message_update_keeps_what_names_its_custom_reactions() {
+    let with = |reaction: Reaction| {
+      let mut message = posted("m", "m", 1);
+      std::sync::Arc::make_mut(&mut message).reactions = vec![reaction];
+      message
+    };
+    let party = Reaction {
+      count: 1,
+      image_url: Some("https://chat.example/party.png".into()),
+      custom_uuid: Some("e1".into()),
+      custom_token: Some("t1".into()),
+      ..Reaction::named(":launch-party:")
+    };
+    let held = with(party.clone());
+    let mut update = with(Reaction {
+      count: 3,
+      mine: true,
+      ..Reaction::named(":launch-party:")
+    });
+    super::keep_custom_reactions(&mut update, &held);
+    assert_eq!(update.reactions, [Reaction { count: 3, mine: true, ..party }]);
+    // Another custom emoji of the same shortcode takes nothing from it.
+    let other = Reaction {
+      custom_uuid: Some("e2".into()),
+      ..Reaction::named(":launch-party:")
+    };
+    let mut update = with(other.clone());
+    super::keep_custom_reactions(&mut update, &held);
+    assert_eq!(update.reactions, [other]);
   }
 }

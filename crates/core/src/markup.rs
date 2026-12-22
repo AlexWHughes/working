@@ -21,7 +21,8 @@ pub struct Parsed {
   pub chips: Vec<Chip>,
   /// The formatting over `text`, by start and then end: bold, italic, strike, code, code blocks, list items, and
   /// links (over their labels). A code block covers its code and a list item its line, without the line break, as
-  /// on a message that was received.
+  /// on a message that was received. A changed message (`reparse`) also has the custom emoji it kept, each over its
+  /// shortcode.
   pub spans: Vec<Span>,
 }
 
@@ -30,8 +31,14 @@ pub struct Parsed {
 /// `chips` hold byte ranges into `text`. A chip is never read for markers and never split: the markers around it
 /// go, and its range follows the text. A link whose label or url holds a chip stays as typed.
 pub fn parse(text: &str, chips: &[Chip]) -> Parsed {
+  read(text, chips, &[])
+}
+
+/// `parse`, with the custom emoji in `text`: no marker is read inside a shortcode.
+fn read(text: &str, chips: &[Chip], emoji: &[Span]) -> Parsed {
   let chips: Vec<&Chip> = chips.iter().filter(|chip| text.get(chip.range.clone()).is_some()).collect();
   let mut scan = Scan::new(text, &chips);
+  scan.emoji(emoji);
   scan.code();
   scan.links();
   scan.bullets();
@@ -111,6 +118,8 @@ pub struct Typed {
   pub text: String,
   /// The mentions of the message, at their places in `text`.
   pub mentions: Vec<Span>,
+  /// The custom emoji of the message, each over its shortcode in `text`, in text order.
+  pub emoji: Vec<Span>,
   /// The formatting no marker in `text` says, over the text of the message as it was: an underline, which has no
   /// marker, and what `parse` would not read back (inside a word, or ending in white space). `reparse` puts it on
   /// the changed message. A link `parse` would not read back is not kept: its label stays plain text.
@@ -123,10 +132,15 @@ pub struct Typed {
 /// would be sent as a character. A link over an address written out in the text (where it would be found as one)
 /// stays that address, with no marker.
 pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
-  let mentions: Vec<&Span> = spans
+  let mut held: Vec<&Span> = spans
     .iter()
     .filter(|span| matches!(span.kind, SpanKind::Mention(_) | SpanKind::MentionAll))
     .collect();
+  let mentions = held.len();
+  held.extend(spans.iter().filter(|span| {
+    matches!(&span.kind, SpanKind::CustomEmoji { shortcode, .. }
+      if !shortcode.is_empty() && text.get(span.range.clone()) == Some(shortcode.as_str()))
+  }));
   let mut finder = linkify::LinkFinder::new();
   finder.kinds(&[linkify::LinkKind::Url]);
   let addresses: Vec<Range<usize>> = finder.links(text).map(|link| link.start()..link.end()).collect();
@@ -134,7 +148,7 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
   let (mut said, kept): (Vec<&Span>, Vec<&Span>) = spans
     .iter()
     .filter(|span| match span.kind {
-      SpanKind::Mention(_) | SpanKind::MentionAll => false,
+      SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => false,
       SpanKind::Link(_) => !addresses.contains(&span.range),
       _ => true,
     })
@@ -142,7 +156,8 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
     .partition(|span| markers(&span.kind).is_some());
   let mut kept: Vec<Span> = kept.into_iter().cloned().collect();
   loop {
-    let (typed, moved) = write(text, &said, &mentions);
+    let (typed, mut moved) = write(text, &said, &held);
+    let emoji = moved.split_off(mentions);
     let chips: Vec<Chip> = moved
       .iter()
       .map(|span| Chip {
@@ -150,7 +165,7 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
         kind: ChipKind::MentionAll,
       })
       .collect();
-    let read = parse(&typed, &chips);
+    let read = read(&typed, &chips, &emoji);
     // One at a time, from the start: a marker that stays a character moves everything after it.
     let lost = said
       .iter()
@@ -159,7 +174,12 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
       .min_by_key(|(_, span)| span.range.start)
       .map(|(index, _)| index);
     let Some(lost) = lost else {
-      return Typed { text: typed, mentions: moved, kept };
+      return Typed {
+        text: typed,
+        mentions: moved,
+        emoji,
+        kept,
+      };
     };
     let lost = said.remove(lost);
     if !matches!(lost.kind, SpanKind::Link(_)) {
@@ -168,32 +188,17 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
   }
 }
 
-/// Reads the changed text of a message that was sent, as `parse` does, and puts back the formatting of the message
-/// as it was (`old`, `spans`) that the markers could not say (`Typed::kept`), where its text was not changed.
+/// Reads the changed text of a message that was sent, as `parse` does, and puts back what the text cannot say of the
+/// message as it was (`old`, `spans`), where it was not changed: the formatting without markers (`Typed::kept`) and
+/// the custom emoji (`kept_emoji`).
 pub fn reparse(old: &str, spans: &[Span], text: &str, chips: &[Chip]) -> Parsed {
-  let mut parsed = parse(text, chips);
-  let kept = as_typed(old, spans).kept;
+  let was = as_typed(old, spans);
+  let mut parsed = read(text, chips, &kept_emoji(&was, text, chips));
+  let kept = was.kept;
   if kept.is_empty() {
     return parsed;
   }
-  // What changed lies between what the two texts start with and what they end with.
-  let new = parsed.text.as_str();
-  let start: usize = old
-    .chars()
-    .zip(new.chars())
-    .take_while(|(was, is)| was == is)
-    .map(|(was, _)| was.len_utf8())
-    .sum();
-  let tail: usize = old
-    .get(start..)
-    .unwrap_or_default()
-    .chars()
-    .rev()
-    .zip(new.get(start..).unwrap_or_default().chars().rev())
-    .take_while(|(was, is)| was == is)
-    .map(|(was, _)| was.len_utf8())
-    .sum();
-  let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+  let (start, old_end, new_end) = changed(old, &parsed.text);
   // Formatting around the change goes on around it; formatting that reached into it stops at its edge.
   parsed.spans.extend(kept.into_iter().filter_map(|span| {
     let from = match span.range.start {
@@ -212,6 +217,97 @@ pub fn reparse(old: &str, spans: &[Span], text: &str, chips: &[Chip]) -> Parsed 
   parsed
 }
 
+/// What changed between two texts lies between what both start with and what both end with: where it starts, and
+/// where it ends in `old` and in `new`.
+fn changed(old: &str, new: &str) -> (usize, usize, usize) {
+  let start: usize = old
+    .chars()
+    .zip(new.chars())
+    .take_while(|(was, is)| was == is)
+    .map(|(was, _)| was.len_utf8())
+    .sum();
+  let tail: usize = old
+    .get(start..)
+    .unwrap_or_default()
+    .chars()
+    .rev()
+    .zip(new.get(start..).unwrap_or_default().chars().rev())
+    .take_while(|(was, is)| was == is)
+    .map(|(was, _)| was.len_utf8())
+    .sum();
+  (start, old.len() - tail, new.len() - tail)
+}
+
+/// The custom emoji of `was` that are still in `text`, the message as it was changed, in text order. Only a whole
+/// shortcode is one. Around the change each stays in its place; in it, each shortcode is the first one left of the
+/// same name in the message as it was, which may have been an emoji or only text. One too many is text.
+fn kept_emoji(was: &Typed, text: &str, chips: &[Chip]) -> Vec<Span> {
+  if was.emoji.is_empty() {
+    return Vec::new();
+  }
+  let (start, old_end, new_end) = changed(&was.text, text);
+  let around: Vec<Span> = was
+    .emoji
+    .iter()
+    .filter_map(|span| {
+      let range = if span.range.end <= start {
+        span.range.clone()
+      } else if span.range.start >= old_end {
+        span.range.start - old_end + new_end..span.range.end - old_end + new_end
+      } else {
+        return None;
+      };
+      Some(Span { range, kind: span.kind.clone() })
+    })
+    .collect();
+  let names: Vec<&str> = was.emoji.iter().filter_map(|span| was.text.get(span.range.clone())).collect();
+  let mut left: Vec<(Range<usize>, Option<&Span>)> = shortcodes(&was.text, &was.emoji, &names)
+    .into_iter()
+    .filter(|(range, _)| range.end > start && range.start < old_end)
+    .collect();
+  let mut found = Vec::with_capacity(was.emoji.len());
+  for (range, placed) in shortcodes(text, &around, &names) {
+    let emoji = if placed.is_some() {
+      placed
+    } else if range.end > start && range.start < new_end {
+      let name = text.get(range.clone());
+      let first = left.iter().position(|(at, _)| was.text.get(at.clone()) == name);
+      first.and_then(|first| left.remove(first).1)
+    } else {
+      None
+    };
+    let in_chip = |chip: &Chip| chip.range.start < range.end && range.start < chip.range.end;
+    if let Some(emoji) = emoji.filter(|_| !chips.iter().any(in_chip)) {
+      found.push(Span { range, kind: emoji.kind.clone() });
+    }
+  }
+  found
+}
+
+/// Every shortcode in `text`, in text order: the ones of `emoji` (in text order too) at their places, and between
+/// them each text that reads as one of `names`, without a span.
+fn shortcodes<'a>(text: &str, emoji: &'a [Span], names: &[&str]) -> Vec<(Range<usize>, Option<&'a Span>)> {
+  let mut found = Vec::new();
+  let mut emoji = emoji.iter().peekable();
+  let mut at = 0;
+  while let Some(next) = text.get(at..).and_then(|rest| rest.chars().next()) {
+    if let Some(span) = emoji.next_if(|span| span.range.start <= at) {
+      at = at.max(span.range.end);
+      found.push((span.range.clone(), Some(span)));
+      continue;
+    }
+    let until = emoji.peek().map_or(text.len(), |span| span.range.start);
+    let rest = text.get(at..until).unwrap_or_default();
+    if let Some(name) = names.iter().find(|name| rest.starts_with(**name)) {
+      found.push((at..at + name.len(), None));
+      at += name.len();
+    } else {
+      at += next.len_utf8();
+    }
+  }
+  found
+}
+
 /// The markers that open and close a kind of formatting, when it has any. A link's closing marker goes on with its
 /// url and `)`.
 const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
@@ -223,7 +319,7 @@ const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
     SpanKind::CodeBlock => Some(("```\n", "\n```")),
     SpanKind::ListItem => Some(("- ", "")),
     SpanKind::Link(_) => Some(("[", "](")),
-    SpanKind::Underline | SpanKind::Mention(_) | SpanKind::MentionAll => None,
+    SpanKind::Underline | SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => None,
   }
 }
 
@@ -406,6 +502,16 @@ impl Scan {
   fn literal(&mut self, cells: Range<usize>) {
     for cell in self.cells.iter_mut().take(cells.end).skip(cells.start) {
       cell.literal = true;
+    }
+  }
+
+  /// Marks the custom emoji: no marker in a shortcode is read, and a link's label can hold one.
+  fn emoji(&mut self, emoji: &[Span]) {
+    for span in emoji {
+      let cell = |offset: usize| self.cells.partition_point(|cell| cell.byte < offset);
+      let cells = cell(span.range.start)..cell(span.range.end);
+      self.literal(cells.clone());
+      self.marks.push(Mark { kind: span.kind.clone(), cells });
     }
   }
 
@@ -718,7 +824,7 @@ const fn rank(kind: &SpanKind) -> u8 {
     SpanKind::Code => 4,
     SpanKind::CodeBlock => 5,
     SpanKind::ListItem => 6,
-    SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => 7,
+    SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll | SpanKind::CustomEmoji { .. } => 7,
   }
 }
 
@@ -792,6 +898,84 @@ mod tests {
     assert_eq!(after("see the docket now"), [underline("doc")]);
     assert_eq!(after("see the manual now"), []);
     assert_eq!(after("gone"), []);
+  }
+
+  fn custom(name: &str, url: &str) -> SpanKind {
+    SpanKind::CustomEmoji {
+      url: url.into(),
+      shortcode: name.into(),
+      wire: None,
+    }
+  }
+
+  /// A custom emoji with the shortcode `name` at `start`.
+  fn placed(start: usize, name: &str, url: &str) -> Span {
+    Span {
+      range: start..start + name.len(),
+      kind: custom(name, url),
+    }
+  }
+
+  /// Where the images are after `old` is changed to `typed`, each over its whole shortcode.
+  #[track_caller]
+  fn images(old: &str, spans: &[Span], typed: &str) -> Vec<(usize, String)> {
+    let parsed = reparse(old, spans, typed, &[]);
+    parsed
+      .spans
+      .iter()
+      .filter_map(|span| match &span.kind {
+        SpanKind::CustomEmoji { url, shortcode, .. } => {
+          assert_eq!(covered(&parsed.text, &span.range), shortcode);
+          Some((span.range.start, url.clone()))
+        },
+        _ => None,
+      })
+      .collect()
+  }
+
+  #[test]
+  fn a_change_keeps_a_custom_emoji_only_over_its_whole_shortcode() {
+    let old = "go :ship: now";
+    let spans = [Span { range: 0..2, kind: Bold }, placed(3, ":ship:", "a")];
+    assert_eq!(as_typed(old, &spans).text, "*go* :ship: now");
+    let after = |typed: &str| images(old, &spans, typed);
+    let at = |start: usize| vec![(start, "a".to_string())];
+    assert_eq!(after("*go* :ship: now"), at(3));
+    // Both sides changed, and the bold left out, as an agent that reads the plain text writes it.
+    assert_eq!(after("please go :ship: today"), at(10));
+    assert_eq!(after("é :ship:"), at(3));
+    assert_eq!(after("*go* :shop: now"), []);
+    assert_eq!(after("*go* :shXip: now"), []);
+    assert_eq!(after("*go* ship: now"), []);
+    assert_eq!(after("*go* now"), []);
+    // One more of the same name is text.
+    assert_eq!(after("*go* :ship: now :ship:"), at(3));
+  }
+
+  #[test]
+  fn custom_emoji_of_one_name_keep_their_own_images() {
+    let old = "x :ship: y :ship: z";
+    let a = |start: usize| (start, "a".to_string());
+    let b = |start: usize| (start, "b".to_string());
+    let spans = [placed(2, ":ship:", "a"), placed(11, ":ship:", "b")];
+    assert_eq!(images(old, &spans, "w :ship: y :ship: v"), [a(2), b(11)]);
+    assert_eq!(images(old, &spans, "x y :ship: z"), [b(4)]);
+    assert_eq!(images(old, &spans, "x :ship: y z"), [a(2)]);
+    // A shortcode that was only text stays text.
+    assert_eq!(images(old, &spans[1..], "w :ship: y :ship: v"), [b(11)]);
+  }
+
+  #[test]
+  fn a_shortcode_is_never_read_for_markers() {
+    let old = "go :ship_: now";
+    let emoji = placed(3, ":ship_:", "a");
+    let parsed = reparse(old, std::slice::from_ref(&emoji), "_go :ship_: now_", &[]);
+    assert_eq!(parsed.text, old);
+    assert_eq!(marked(&parsed), [(old, Italic), (":ship_:", emoji.kind.clone())]);
+    // A link's label can hold one.
+    let parsed = reparse(old, std::slice::from_ref(&emoji), "[go :ship_: now](example.com/a)", &[]);
+    assert_eq!(parsed.text, old);
+    assert_eq!(marked(&parsed), [(old, link("https://example.com/a")), (":ship_:", emoji.kind)]);
   }
 
   fn covered<'a>(text: &'a str, range: &Range<usize>) -> &'a str {

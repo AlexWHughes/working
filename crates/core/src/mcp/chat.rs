@@ -1562,7 +1562,12 @@ mod tests {
 
     let mut thumbs = said("b", "b", "jp", 4);
     thumbs.reactions = vec![Reaction {
-      emoji: "👍".into(), count: 1, mine: true
+      emoji: "👍".into(),
+      count: 1,
+      mine: true,
+      image_url: None,
+      custom_uuid: None,
+      custom_token: None,
     }];
     let reacted = [thread(vec![thumbs])];
     let found = involvement(&dm, &reacted, ME, SINCE, NOW);
@@ -1654,12 +1659,20 @@ mod tests {
     reply.starred = true;
     reply.reactions = vec![
       Reaction {
-        emoji: "👍".into(), count: 2, mine: true
+        emoji: "👍".into(),
+        count: 2,
+        mine: true,
+        image_url: None,
+        custom_uuid: None,
+        custom_token: None,
       },
       Reaction {
         emoji: "❤️".into(),
         count: 1,
         mine: false,
+        image_url: None,
+        custom_uuid: None,
+        custom_token: None,
       },
     ];
     assert!(line(&first, ME).ends_with(" #t1"), "a top-level message is named by its thread");

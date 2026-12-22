@@ -345,6 +345,33 @@ pub enum SpanKind {
   MentionAll,
   /// One item of a bulleted list: its line, without a bullet character (the UI draws the bullet).
   ListItem,
+  /// A custom emoji. `Message::text` holds its shortcode; the UI draws `url`.
+  CustomEmoji {
+    /// Image of the emoji. Load it with `Core::fetch`: it needs the session. Empty when Chat gave none: the shortcode
+    /// is then only text.
+    url: String,
+    /// The shortcode, as `Message::text` holds it: what hover, search, and copy show.
+    shortcode: String,
+    /// The emoji as Chat sent it; `None` in the demo.
+    #[serde(default)]
+    wire: Option<EmojiWire>,
+  },
+}
+
+/// A custom emoji of a message as Chat sent it. An edit of the message sends it back unchanged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiWire {
+  /// What the text Chat holds has in the emoji's place.
+  pub(crate) placeholder: String,
+  /// The encoded `Annotation` of the emoji, without its place in the text.
+  pub(crate) annotation: Vec<u8>,
+}
+
+/// The annotation holds the token that reads the image, so it is never printed.
+impl std::fmt::Debug for EmojiWire {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("EmojiWire").finish_non_exhaustive()
+  }
 }
 
 /// Formatting over a byte range of `Message::text`, always on char boundaries.
@@ -395,12 +422,97 @@ pub struct Attachment {
 /// One emoji reaction on a message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
-  /// Emoji characters.
+  /// Emoji characters, or a custom emoji's shortcode.
   pub emoji: String,
   /// How many people used it.
   pub count: u32,
   /// True when the signed-in user is among them.
   pub mine: bool,
+  /// Image of a custom emoji. Load it with `Core::fetch`.
+  #[serde(default)]
+  pub image_url: Option<String>,
+  /// Custom emoji uuid, when this reaction is not Unicode.
+  #[serde(default)]
+  pub custom_uuid: Option<String>,
+  /// Custom emoji read token, sent back with `Command::React` and `Command::LoadReactors`.
+  #[serde(default)]
+  pub custom_token: Option<String>,
+}
+
+impl Reaction {
+  /// An emoji to react with or ask about, by its characters: nobody is counted on it yet.
+  pub fn named(emoji: &str) -> Self {
+    Self {
+      emoji: emoji.to_string(),
+      count: 0,
+      mine: false,
+      image_url: None,
+      custom_uuid: None,
+      custom_token: None,
+    }
+  }
+
+  /// True when both are the same emoji: custom ones by uuid when both have it, since two can share a shortcode.
+  pub fn same_emoji(&self, other: &Self) -> bool {
+    match (&self.custom_uuid, &other.custom_uuid) {
+      (Some(uuid), Some(other)) => uuid == other,
+      _ => self.emoji == other.emoji,
+    }
+  }
+
+  /// True when Google Chat can be told which emoji this is: a Unicode one, or a custom one with both its uuid and its
+  /// read token. A shortcode alone names nothing there.
+  pub fn is_known(&self) -> bool {
+    match (&self.custom_uuid, &self.custom_token) {
+      (Some(_), Some(_)) => true,
+      (None, None) => self.image_url.is_none() && is_unicode_emoji(&self.emoji),
+      _ => false,
+    }
+  }
+
+  /// Takes what `seen` says of a custom emoji; what it leaves out stays as it is. True when something changed.
+  pub(crate) fn learn(&mut self, seen: &Self) -> bool {
+    let mut changed = false;
+    for (held, seen) in [
+      (&mut self.image_url, &seen.image_url),
+      (&mut self.custom_uuid, &seen.custom_uuid),
+      (&mut self.custom_token, &seen.custom_token),
+    ] {
+      if seen.is_some() && *held != *seen {
+        held.clone_from(seen);
+        changed = true;
+      }
+    }
+    changed
+  }
+}
+
+/// True for the characters of an emoji, false for a name or a shortcode: `👍`, never `thumbsup` or `:+1:`.
+pub(crate) fn is_unicode_emoji(text: &str) -> bool {
+  !text.is_empty() && !text.chars().any(|c| c.is_ascii_alphabetic() || c == ':' || c.is_whitespace())
+}
+
+/// Adds or takes back one person's `reaction` among those of a message; `mine` when that person is the signed-in
+/// user, who is counted once however often it is told. True when something changed.
+pub(crate) fn toggle_reaction(reactions: &mut Vec<Reaction>, reaction: &Reaction, mine: bool, add: bool) -> bool {
+  let held = reactions.iter_mut().find(|held| held.same_emoji(reaction));
+  match held {
+    Some(held) if mine && held.mine == add => return false,
+    Some(held) if add => {
+      held.count += 1;
+      held.mine |= mine;
+    },
+    Some(held) => {
+      held.count = held.count.saturating_sub(1);
+      held.mine &= !mine;
+      if held.count == 0 {
+        reactions.retain(|held| !held.same_emoji(reaction));
+      }
+    },
+    None if add => reactions.push(Reaction { count: 1, mine, ..reaction.clone() }),
+    None => return false,
+  }
+  true
 }
 
 /// Quoted parent of a message.
@@ -636,7 +748,8 @@ impl Message {
         | SpanKind::Code
         | SpanKind::CodeBlock
         | SpanKind::Link(_)
-        | SpanKind::ListItem => false,
+        | SpanKind::ListItem
+        | SpanKind::CustomEmoji { .. } => false,
       })
   }
 }
@@ -1424,8 +1537,8 @@ pub enum Event {
     group: GroupId,
     /// Message the reaction is on.
     message_id: String,
-    /// Emoji characters, as asked.
-    emoji: String,
+    /// The reaction, as asked.
+    reaction: Reaction,
     /// The people in the order Google Chat lists them, the signed-in user included when they reacted; people
     /// without a name are left out. `None` when the list could not be read.
     users: Option<Arc<Vec<User>>>,
@@ -1724,8 +1837,9 @@ pub enum Command {
     topic_id: String,
     /// Message to react to.
     message_id: String,
-    /// Emoji characters.
-    emoji: String,
+    /// The reaction as the message shows it, or `Reaction::named` for one it does not have yet. Its count and `mine`
+    /// are not read. A custom emoji that is not `Reaction::is_known` is refused.
+    reaction: Reaction,
     /// True to add, false to remove.
     add: bool,
   },
@@ -1737,8 +1851,8 @@ pub enum Command {
     topic_id: String,
     /// Message the reaction is on.
     message_id: String,
-    /// Emoji characters.
-    emoji: String,
+    /// The reaction as the message shows it.
+    reaction: Reaction,
   },
   /// Typing notice for the open conversation.
   SetTyping {
@@ -1891,7 +2005,7 @@ pub enum Command {
 
 #[cfg(test)]
 mod tests {
-  use super::{GroupId, Message, MyStatus};
+  use super::{GroupId, Message, MyStatus, Reaction, toggle_reaction};
 
   fn message(id: &str, topic: &str) -> Message {
     Message {
@@ -1928,6 +2042,94 @@ mod tests {
   fn a_message_without_a_topic_id_is_its_own_topic() {
     assert_eq!(message("m1", "t1").topic(), "t1");
     assert_eq!(message("m1", "").topic(), "m1");
+  }
+
+  /// A custom emoji nobody is counted on, as the wire tells of it.
+  fn custom(uuid: Option<&str>, token: Option<&str>) -> Reaction {
+    Reaction {
+      image_url: token.map(|token| format!("https://chat.example/{token}")),
+      custom_uuid: uuid.map(Into::into),
+      custom_token: token.map(Into::into),
+      ..Reaction::named(":launch-party:")
+    }
+  }
+
+  #[test]
+  fn a_custom_reaction_is_known_only_with_its_uuid_and_token() {
+    assert!(custom(Some("e1"), Some("t1")).is_known());
+    assert!(!custom(Some("e1"), None).is_known());
+    assert!(!custom(None, Some("t1")).is_known());
+    assert!(!custom(None, None).is_known(), "a shortcode alone");
+    for emoji in ["👍", "❤️", "1️⃣", "🇧🇷"] {
+      assert!(Reaction::named(emoji).is_known(), "{emoji}");
+    }
+  }
+
+  #[test]
+  fn a_custom_reaction_taken_back_and_put_back_keeps_what_names_it() {
+    let party = custom(Some("e1"), Some("t1"));
+    let mut reactions = vec![Reaction { count: 1, mine: true, ..party.clone() }];
+    let before = reactions.clone();
+    assert!(toggle_reaction(&mut reactions, &party, true, false));
+    assert_eq!(reactions, []);
+    // The server refused: the only one of its kind comes back whole.
+    assert!(toggle_reaction(&mut reactions, &party, true, true));
+    assert_eq!(reactions, before);
+    // The stream's echo of the user's own reaction does not count twice.
+    assert!(!toggle_reaction(&mut reactions, &party, true, true));
+    assert_eq!(reactions, before);
+  }
+
+  #[test]
+  fn a_partial_event_counts_without_dropping_what_names_a_custom_reaction() {
+    let mut reactions = vec![Reaction {
+      count: 1,
+      ..custom(Some("e1"), Some("t1"))
+    }];
+    for partial in [custom(Some("e1"), None), custom(None, None)] {
+      assert!(toggle_reaction(&mut reactions, &partial, false, true));
+      assert!(!reactions[0].learn(&partial));
+    }
+    assert_eq!(
+      reactions,
+      [Reaction {
+        count: 3,
+        ..custom(Some("e1"), Some("t1"))
+      }]
+    );
+    // A newer token takes the place of the one held.
+    assert!(reactions[0].learn(&custom(Some("e1"), Some("t2"))));
+    assert_eq!(reactions[0].custom_token.as_deref(), Some("t2"));
+  }
+
+  #[test]
+  fn two_custom_emoji_of_one_shortcode_stay_apart() {
+    let mut reactions = vec![Reaction {
+      count: 1,
+      ..custom(Some("e1"), Some("t1"))
+    }];
+    assert!(toggle_reaction(&mut reactions, &custom(Some("e2"), Some("t2")), true, true));
+    let shown: Vec<_> = reactions
+      .iter()
+      .map(|reaction| (reaction.custom_uuid.as_deref(), reaction.count, reaction.mine))
+      .collect();
+    assert_eq!(shown, [(Some("e1"), 1, false), (Some("e2"), 1, true)]);
+  }
+
+  #[test]
+  fn a_unicode_reaction_counts_each_person_once() {
+    let thumbs = Reaction::named("👍");
+    let mut reactions = Vec::new();
+    assert!(!toggle_reaction(&mut reactions, &thumbs, true, false), "nothing to take back");
+    assert!(toggle_reaction(&mut reactions, &thumbs, false, true));
+    assert!(
+      !toggle_reaction(&mut reactions, &thumbs, true, false),
+      "someone else's is not the user's"
+    );
+    assert!(toggle_reaction(&mut reactions, &thumbs, true, true));
+    assert_eq!(reactions, [Reaction { count: 2, mine: true, ..thumbs.clone() }]);
+    assert!(toggle_reaction(&mut reactions, &thumbs, true, false));
+    assert_eq!(reactions, [Reaction { count: 1, ..thumbs }]);
   }
 
   #[test]

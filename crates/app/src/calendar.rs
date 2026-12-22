@@ -21,6 +21,7 @@ use crate::calendar_layout::{
 use crate::conv_list::hint;
 use crate::event_card::{CardEvent, EventCard};
 use crate::event_editor::{EditorEvent, EventEditor, Seed};
+use crate::meet_logic::set_hidden;
 use crate::menu::{self, MenuItem};
 use crate::settings::Settings;
 use crate::store::{Store, View};
@@ -321,7 +322,7 @@ impl CalendarView {
     self.go_to(today(), cx);
   }
 
-  fn toggle_calendar(id: &str, cx: &mut App) {
+  pub(crate) fn toggle_calendar(id: &str, cx: &mut App) {
     Settings::update(cx, |settings| {
       if let Some(index) = settings.calendar_hidden.iter().position(|held| held == id) {
         settings.calendar_hidden.remove(index);
@@ -329,6 +330,11 @@ impl CalendarView {
         settings.calendar_hidden.push(id.to_string());
       }
     });
+  }
+
+  /// Hides or shows every calendar in `ids`, and leaves the others as they are.
+  pub(crate) fn set_calendars_hidden(ids: &[String], hidden: bool, cx: &mut App) {
+    Settings::update(cx, |settings| set_hidden(&mut settings.calendar_hidden, ids, hidden));
   }
 
   // Events.

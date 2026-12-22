@@ -458,7 +458,7 @@ fn react_star_edit_delete_and_read() {
     group: group.clone(),
     topic_id: first.topic_id.clone(),
     message_id: first.id.clone(),
-    emoji: "🎉".into(),
+    reaction: Reaction::named("🎉"),
     add: true,
   });
   demo.handle(Command::Star {
@@ -1669,7 +1669,7 @@ fn reactors_honor_count_and_mine_and_stay_the_same() {
           group: group.clone(),
           topic_id: message.topic_id.clone(),
           message_id: message.id.clone(),
-          emoji: reaction.emoji.clone(),
+          reaction: reaction.clone(),
         });
         let answer = drain(&events);
         let [Event::Reactors { users: Some(users), .. }] = answer.as_slice() else {
@@ -1694,7 +1694,12 @@ fn reactors_honor_count_and_mine_and_stay_the_same() {
 fn reactor_ids_leave_the_demo_user_out_when_not_mine() {
   let members: Vec<String> = ["demo-jordan", "demo-riley"].map(String::from).to_vec();
   let mine = Reaction {
-    emoji: "👍".into(), count: 2, mine: true
+    emoji: "👍".into(),
+    count: 2,
+    mine: true,
+    image_url: None,
+    custom_uuid: None,
+    custom_token: None,
   };
   assert_eq!(
     super::reactor_ids(&members, &mine, "m1👍").first().map(String::as_str),
@@ -1705,6 +1710,9 @@ fn reactor_ids_leave_the_demo_user_out_when_not_mine() {
     emoji: "👍".into(),
     count: 5,
     mine: false,
+    image_url: None,
+    custom_uuid: None,
+    custom_token: None,
   };
   let ids = super::reactor_ids(&members, &theirs, "m1👍");
   assert_eq!(ids.len(), 2);

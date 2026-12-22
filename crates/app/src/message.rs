@@ -7,8 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gchat_core::{
-  Attachment, AttachmentKind, Card, Command, Core, GroupId, Message, Micros, Reaction, ReadReceipt, Span, SpanKind,
-  User,
+  Attachment, AttachmentKind, Card, Command, Core, Message, Micros, Reaction, ReadReceipt, Span, SpanKind, User,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -174,6 +173,13 @@ impl Row {
   }
 }
 
+/// Whether `msg` shows the same sender as `prev`. Webhooks share one bot id and differ only in the name and picture
+/// they post under. The user's own messages are always theirs, whatever name and picture each copy carries.
+fn same_sender(prev: &Row, msg: &Message) -> bool {
+  prev.msg.sender_id == msg.sender_id
+    && (prev.own || (prev.msg.sender_name == msg.sender_name && prev.msg.sender_avatar == msg.sender_avatar))
+}
+
 fn starts_run(prev: Option<&Row>, msg: &Message, dated: bool) -> bool {
   match prev {
     Some(prev) => {
@@ -181,7 +187,7 @@ fn starts_run(prev: Option<&Row>, msg: &Message, dated: bool) -> bool {
         || msg.system
         || prev.msg.system
         || prev.thread.is_some()
-        || prev.msg.sender_id != msg.sender_id
+        || !same_sender(prev, msg)
         || msg.time - prev.msg.time > FIVE_MINUTES
     },
     None => true,
@@ -725,7 +731,7 @@ fn push_extras(
     body.push(card_view(card, msg, ctx, cx, i));
   }
   if !msg.reactions.is_empty() {
-    body.push(reactions_view(msg, &row.id, ctx));
+    body.push(reactions_view(msg, &row.id, ctx, cx));
   }
   if msg.failed {
     body.push(
@@ -1152,7 +1158,7 @@ fn quick_reactions(msg: &Arc<Message>, id: &SharedString, core: &Core) -> Div {
         .hover(|s| s.bg(rgb(ROW_HOVER)))
         .on_click(move |_, _, _| {
           let add = !msg.reactions.iter().any(|reaction| reaction.mine && reaction.emoji == *emoji);
-          react(&core, &msg.group, &msg.topic_id, &msg.id, emoji, add);
+          react(&core, &msg, Reaction::named(emoji), add);
         })
         .child(emoji_font::text(*emoji)),
     );
@@ -1207,7 +1213,7 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
         let (core, msg) = (core.clone(), reacting.clone());
         move |emoji: &str| {
           let add = !msg.reactions.iter().any(|reaction| reaction.mine && reaction.emoji == emoji);
-          react(&core, &msg.group, &msg.topic_id, &msg.id, emoji, add);
+          react(&core, &msg, Reaction::named(emoji), add);
         }
       };
       let mut choices: Vec<MenuItem> = QUICK_EMOJI
@@ -1405,7 +1411,7 @@ pub fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 fn find_style(now: bool) -> HighlightStyle {
   HighlightStyle {
     background_color: Some(rgb(if now { ACCENT } else { MARK }).into()),
-    color: Some(rgb(TEXT).into()),
+    color: Some(rgb(if now { BG } else { TEXT }).into()),
     ..Default::default()
   }
 }
@@ -1428,22 +1434,6 @@ fn find_highlights(
       })
     })
     .collect()
-}
-
-fn compact_highlights(
-  slice: &str,
-  mut highlights: Vec<(Range<usize>, HighlightStyle)>,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-  highlights.sort_by_key(|(range, _)| range.start);
-  let mut end = 0;
-  highlights.retain(|(range, _)| {
-    let keep = range.start >= end && slice.is_char_boundary(range.start) && slice.is_char_boundary(range.end);
-    if keep {
-      end = range.end;
-    }
-    keep
-  });
-  highlights
 }
 
 /// A message's text as it is drawn, worked out once (`Row::prepared`): how it breaks into blocks, and each text
@@ -1596,10 +1586,7 @@ struct Segment {
   range: Range<usize>,
   /// Its text with the pads around mentions (`pad_at`).
   shown: SharedString,
-  /// The styles of its spans and the monospace runs of its code, on its own text before the pads, for laying the find
-  /// bar's hits in with them.
-  styles: Vec<(Range<usize>, HighlightStyle)>,
-  code: Vec<(Range<usize>, SharedString)>,
+  /// Mention padding to account for when mapping the find bar's hits onto `shown`.
   marks: Vec<Mark>,
   /// The highlights and fonts of `shown` with no find hits on it.
   highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -1607,6 +1594,8 @@ struct Segment {
   /// Where in `shown` the links and mentions are, and what a click on each opens.
   links: Vec<Range<usize>>,
   targets: Rc<[Target]>,
+  /// Only segments with pictures need a second set of offsets.
+  custom: Option<Rc<[InlineEmoji]>>,
 }
 
 impl Segment {
@@ -1632,12 +1621,12 @@ impl Segment {
 
     let mono = theme::mono();
     let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut code: Vec<(Range<usize>, SharedString)> = Vec::new();
+    let mut fonts = Vec::new();
     for pair in cuts.windows(2) {
       let (a, b) = (pair[0], pair[1]);
       let mut style = HighlightStyle::default();
       let mut touched = false;
-      let mut monospace = false;
+      let mut family = None;
       for (range, kind) in &clipped {
         if range.start > a || range.end < b {
           continue;
@@ -1658,7 +1647,7 @@ impl Segment {
           },
           SpanKind::Code => {
             style.background_color = Some(rgb(CODE_BG).into());
-            monospace = true;
+            family.get_or_insert_with(|| mono.clone());
           },
           SpanKind::Link(_) => {
             style.color = Some(rgb(ACCENT).into());
@@ -1672,14 +1661,16 @@ impl Segment {
             style.color = Some(rgb(ACCENT).into());
             style.background_color = Some(rgb(ACCENT_BG).into());
           },
-          SpanKind::CodeBlock | SpanKind::ListItem => {},
+          // A monospace em space is only one narrow cell. Reserve a full em even in IRC and inline code.
+          SpanKind::CustomEmoji { url, .. } if !url.is_empty() => family = Some(theme::SYSTEM_FONT.into()),
+          SpanKind::CodeBlock | SpanKind::ListItem | SpanKind::CustomEmoji { .. } => {},
         }
       }
       if touched {
         styles.push((a..b, style));
       }
-      if monospace {
-        code.push((a..b, mono.clone()));
+      if let Some(family) = family {
+        fonts.push((a..b, family));
       }
     }
 
@@ -1697,76 +1688,205 @@ impl Segment {
     }
 
     let marks = mention_marks(slice, &clipped);
-    let shown = pad_at(slice, &marks);
-    let (highlights, fonts) = laid_out(&shown, &marks, compact_highlights(slice, styles.clone()), &code);
-    let links = links.iter().map(|range| remap(range, &marks)).collect();
+    let mut shown = pad_at(slice, &marks);
+    let custom = place_emoji(&mut shown, &marks, &clipped);
+    let slots = custom.as_deref().unwrap_or_default();
+    remap_runs(&mut styles, &marks, slots);
+    remap_runs(&mut fonts, &marks, slots);
+    let (highlights, fonts) = emoji_font::runs(&shown, styles, fonts);
+    for link in &mut links {
+      *link = remap(link, &marks, slots);
+    }
     Self {
       n,
       range: seg,
       shown: shown.into(),
-      styles,
-      code,
       marks,
       highlights,
       fonts,
       links,
       targets: targets.into(),
+      custom,
+    }
+  }
+
+  fn with_find(&self, mut hits: Vec<(Range<usize>, HighlightStyle)>) -> Vec<(Range<usize>, HighlightStyle)> {
+    let slots = self.custom.as_deref().unwrap_or_default();
+    for (range, _) in &mut hits {
+      *range = remap(range, &self.marks, slots);
+    }
+    // Several hits in the same shortcode light up one picture. The active hit wins.
+    hits.dedup_by(|next, prev| {
+      if next.0 != prev.0 {
+        return false;
+      }
+      if next.1 == find_style(true) {
+        prev.1 = next.1;
+      }
+      true
+    });
+    if self.highlights.is_empty() {
+      hits
+    } else {
+      emoji_font::overlay_highlights(&self.highlights, &hits)
     }
   }
 
   /// The segment as an element, with the find bar's hits in the message (`ctx.find`) laid over its styles.
   fn draw(&self, row: &Row, ctx: &MsgCtx) -> AnyElement {
     let found = find_highlights(&self.range, ctx.find, ctx.find_hit.as_ref());
-    let styled = StyledText::new(self.shown.clone());
+    let styled = StyledText::new(self.shown.clone()).with_font_family_overrides(self.fonts.iter().cloned());
     let styled = if found.is_empty() {
-      styled
-        .with_highlights(self.highlights.iter().cloned())
-        .with_font_family_overrides(self.fonts.iter().cloned())
+      styled.with_highlights(self.highlights.iter().cloned())
     } else {
-      let slice = row.msg.text.get(self.range.clone()).unwrap_or_default();
-      let mut highlights = found;
-      highlights.extend(self.styles.iter().cloned());
-      let (highlights, fonts) = laid_out(&self.shown, &self.marks, compact_highlights(slice, highlights), &self.code);
-      styled.with_highlights(highlights).with_font_family_overrides(fonts)
+      styled.with_highlights(self.with_find(found))
     };
-    if self.links.is_empty() {
+    if self.links.is_empty() && self.custom.is_none() {
       return styled.into_any_element();
     }
-    let (open_person, targets) = (ctx.open_person.clone(), self.targets.clone());
-    InteractiveText::new((row.id.clone(), PART_TEXT + self.n), styled)
+    let layout = styled.layout().clone();
+    let mut text = InteractiveText::new((row.id.clone(), PART_TEXT + self.n), styled);
+    if !self.links.is_empty() {
+      let (open_person, targets) = (ctx.open_person.clone(), self.targets.clone());
       // Runs before the bubble's click, its listener being added after the bubble's: stopping here keeps a click on a
       // link or a mention from also opening the text panel.
-      .on_click(self.links.clone(), move |ix, window, cx| {
+      text = text.on_click(self.links.clone(), move |ix, window, cx| {
         cx.stop_propagation();
         match targets.get(ix) {
           Some(Target::Url(url)) => cx.open_url(url),
           Some(Target::Person(user_id)) => open_person(user_id, window, cx),
           None => {},
         }
-      })
-      .into_any_element()
+      });
+    }
+    let Some(custom) = &self.custom else {
+      return text.into_any_element();
+    };
+    let names = custom.clone();
+    let text = text.tooltip(move |offset, window, cx| {
+      let emoji = names.iter().find(|emoji| emoji.slot.contains(&offset))?;
+      Some(Tooltip::new(emoji.shortcode.clone()).build(window, cx))
+    });
+    let (pictures, images) = (custom.clone(), ctx.images.clone());
+    let layer = canvas(
+      |_, _, _| {},
+      move |_, (), window, cx| {
+        for emoji in pictures.iter() {
+          emoji.paint(&layout, &images, window, cx);
+        }
+      },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div().relative().min_w_0().child(text).child(layer).into_any_element()
   }
 }
 
-/// A range of a segment's own text in its padded text (`pad_at`).
-fn remap(range: &Range<usize>, marks: &[Mark]) -> Range<usize> {
-  shift_start(range.start, marks)..shift_end(range.end, marks)
+/// Keep one shaped paragraph for wrapping, link hit testing and Find. Each picture occupies one em in that
+/// paragraph, even before it loads. The message itself keeps the shortcode for the composer and copy panel.
+const EMOJI_SPACE: &str = "\u{2003}";
+
+struct InlineEmoji {
+  source: Range<usize>,
+  slot: Range<usize>,
+  url: String,
+  shortcode: SharedString,
 }
 
-/// The highlights (compacted) and code fonts of a segment's own text, moved onto its padded text `shown` and split for
-/// the emoji font (`emoji_font::runs`).
-fn laid_out(
-  shown: &str,
-  marks: &[Mark],
-  highlights: Vec<(Range<usize>, HighlightStyle)>,
-  code: &[(Range<usize>, SharedString)],
-) -> (Vec<(Range<usize>, HighlightStyle)>, Vec<(Range<usize>, SharedString)>) {
-  let highlights = highlights
-    .into_iter()
-    .map(|(range, style)| (remap(&range, marks), style))
-    .collect();
-  let fonts = code.iter().map(|(range, font)| (remap(range, marks), font.clone())).collect();
-  emoji_font::runs(shown, highlights, fonts)
+impl InlineEmoji {
+  fn paint(&self, layout: &TextLayout, images: &Images, window: &mut Window, cx: &App) {
+    let Some(start) = layout.position_for_index(self.slot.start) else {
+      return;
+    };
+    let Some(end) = layout.position_for_index(self.slot.end) else {
+      return;
+    };
+    // At a soft wrap the leading caret is at the end of the previous line. The trailing one is on the image's line.
+    let left = if start.y == end.y {
+      start.x
+    } else {
+      layout.bounds().left()
+    };
+    let width = end.x - left;
+    let height = layout.line_height();
+    let side = width.min(height);
+    let origin = point(left + (width - side) / 2., end.y + (height - side) / 2.);
+    let bounds = Bounds::new(origin, size(side, side));
+    if let Some(image) = images.get(&self.url, 64, cx) {
+      let fitted = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+      if let Err(error) = window.paint_image(bounds, fitted, Corners::default(), image, 0, false) {
+        tracing::warn!("Could not draw custom emoji: {error}");
+      }
+    } else {
+      window.paint_quad(fill(bounds, rgb(PLACEHOLDER)));
+    }
+  }
+}
+
+fn place_emoji(shown: &mut String, marks: &[Mark], spans: &[(Range<usize>, &SpanKind)]) -> Option<Rc<[InlineEmoji]>> {
+  let mut placed = Vec::new();
+  let mut text = String::new();
+  let mut pos = 0;
+  for (range, kind) in spans {
+    let SpanKind::CustomEmoji { url, shortcode, .. } = kind else {
+      continue;
+    };
+    let source = remap(range, marks, &[]);
+    if url.is_empty() || shown.get(source.clone()) != Some(shortcode.as_str()) {
+      continue;
+    }
+    let Some(before) = shown.get(pos..source.start) else {
+      continue;
+    };
+    text.push_str(before);
+    let start = text.len();
+    text.push_str(EMOJI_SPACE);
+    pos = source.end;
+    placed.push(InlineEmoji {
+      source,
+      slot: start..text.len(),
+      url: url.clone(),
+      shortcode: shortcode.clone().into(),
+    });
+  }
+  if placed.is_empty() {
+    return None;
+  }
+  text.push_str(shown.get(pos..).unwrap_or_default());
+  *shown = text;
+  Some(placed.into())
+}
+
+/// Map the range past mention pads and pictures. Even a match inside a shortcode highlights the whole picture.
+fn remap(range: &Range<usize>, marks: &[Mark], custom: &[InlineEmoji]) -> Range<usize> {
+  let shift = |offset: usize, end: bool| {
+    let prior = custom.partition_point(|emoji| emoji.source.start < offset);
+    let Some(emoji) = prior.checked_sub(1).and_then(|i| custom.get(i)) else {
+      return offset;
+    };
+    if offset < emoji.source.end && !end {
+      emoji.slot.start
+    } else {
+      emoji.slot.end + offset.saturating_sub(emoji.source.end)
+    }
+  };
+  shift(shift_start(range.start, marks), false)..shift(shift_end(range.end, marks), true)
+}
+
+/// Style and font runs are already in text order. Two cuts inside one shortcode can project to the same picture.
+fn remap_runs<T>(runs: &mut Vec<(Range<usize>, T)>, marks: &[Mark], custom: &[InlineEmoji]) {
+  if marks.is_empty() && custom.is_empty() {
+    return;
+  }
+  let mut end = 0;
+  runs.retain_mut(|(range, _)| {
+    *range = remap(range, marks, custom);
+    range.start = range.start.max(end);
+    end = range.end;
+    range.start < range.end
+  });
 }
 
 /// What clicking a span of message text opens.
@@ -2345,9 +2465,7 @@ pub struct Reactors {
 }
 
 struct Asked {
-  emoji: String,
-  count: u32,
-  mine: bool,
+  reaction: Reaction,
   answer: Answer,
 }
 
@@ -2358,8 +2476,13 @@ enum Answer {
 }
 
 impl Asked {
+  /// True when the answer is for `reaction` as it is now. A custom one asked about before Google Chat said which emoji
+  /// it is was refused, and is asked about again once it did.
   fn is_for(&self, reaction: &Reaction) -> bool {
-    self.emoji == reaction.emoji && self.count == reaction.count && self.mine == reaction.mine
+    self.reaction.same_emoji(reaction)
+      && self.reaction.count == reaction.count
+      && self.reaction.mine == reaction.mine
+      && self.reaction.is_known() == reaction.is_known()
   }
 }
 
@@ -2375,29 +2498,33 @@ impl Reactors {
       return;
     }
     let asked = self.asked.entry(msg.id.clone()).or_default();
-    asked.retain(|asked| asked.emoji != reaction.emoji);
+    asked.retain(|asked| !asked.reaction.same_emoji(reaction));
     asked.push(Asked {
-      emoji: reaction.emoji.clone(),
-      count: reaction.count,
-      mine: reaction.mine,
+      reaction: reaction.clone(),
       answer: Answer::Waiting,
     });
     core.send(Command::LoadReactors {
       group: msg.group.clone(),
       topic_id: msg.topic_id.clone(),
       message_id: msg.id.clone(),
-      emoji: reaction.emoji.clone(),
+      reaction: reaction.clone(),
     });
     cx.notify();
   }
 
   /// Takes the core's answer (`Event::Reactors`): `None` when the list could not be read. An answer nobody waits for
   /// any more (its reaction changed) is dropped.
-  pub fn answer(&mut self, message_id: &str, emoji: &str, users: Option<Arc<Vec<User>>>, cx: &mut Context<Self>) {
+  pub fn answer(
+    &mut self,
+    message_id: &str,
+    reaction: &Reaction,
+    users: Option<Arc<Vec<User>>>,
+    cx: &mut Context<Self>,
+  ) {
     let Some(asked) = self
       .asked
       .get_mut(message_id)
-      .and_then(|asked| asked.iter_mut().find(|asked| asked.emoji == emoji))
+      .and_then(|asked| asked.iter_mut().find(|asked| asked.is_for(reaction)))
     else {
       return;
     };
@@ -2422,20 +2549,23 @@ impl Reactors {
     }
   }
 
-  fn of(&self, message_id: &str, emoji: &str) -> Option<&Answer> {
-    let asked = self.asked.get(message_id)?.iter().find(|asked| asked.emoji == emoji)?;
+  fn of(&self, message_id: &str, reaction: &Reaction) -> Option<&Answer> {
+    let asked = self
+      .asked
+      .get(message_id)?
+      .iter()
+      .find(|asked| asked.reaction.same_emoji(reaction))?;
     Some(&asked.answer)
   }
 }
 
 /// The reactions under a message. Hovering one asks who reacted with it, once, and shows them in its tooltip.
-fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyElement {
+fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let mut row = h_flex().flex_wrap().gap_1();
   for (i, reaction) in msg.reactions.iter().enumerate() {
     let (core, target) = (ctx.core.clone(), msg.clone());
     let (asker, core_asks, hovered) = (ctx.reactors.clone(), ctx.core.clone(), msg.clone());
-    let (reactors, images, message_id) = (ctx.reactors.clone(), ctx.images.clone(), msg.id.clone());
-    let emoji = SharedString::from(reaction.emoji.clone());
+    let (reactors, images, shown) = (ctx.reactors.clone(), ctx.images.clone(), msg.clone());
     row = row.child(
       h_flex()
         .id((id.clone(), PART_REACTION + i))
@@ -2455,47 +2585,58 @@ fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyEle
           }
         })
         .tooltip({
-          let emoji = emoji.clone();
           move |window, cx| {
-            let (reactors, images, message_id, emoji) =
-              (reactors.clone(), images.clone(), message_id.clone(), emoji.clone());
-            Tooltip::element(move |_, cx| reactors_tip(&reactors, &images, &message_id, &emoji, cx)).build(window, cx)
+            let (reactors, images, shown) = (reactors.clone(), images.clone(), shown.clone());
+            Tooltip::element(move |_, cx| reactors_tip(&reactors, &images, &shown, i, cx)).build(window, cx)
           }
         })
         .on_click(move |_, _, _| {
           if let Some(reaction) = target.reactions.get(i) {
-            react(
-              &core,
-              &target.group,
-              &target.topic_id,
-              &target.id,
-              &reaction.emoji,
-              !reaction.mine,
-            );
+            react(&core, &target, reaction.clone(), !reaction.mine);
           }
         })
-        .child(emoji_font::text(emoji))
+        .child(reaction_face(ctx, reaction, cx))
         .child(reaction.count.to_string()),
     );
   }
   row.into_any_element()
 }
 
+fn reaction_face(ctx: &MsgCtx, reaction: &Reaction, cx: &App) -> AnyElement {
+  match reaction.image_url.as_deref() {
+    Some(url) => reaction_image(ctx.images, url, px(16.), cx).into_any_element(),
+    None => emoji_font::text(reaction.emoji.clone()).into_any_element(),
+  }
+}
+
+fn reaction_image(images: &Images, url: &str, side: Pixels, cx: &App) -> Div {
+  let frame = div().size(side).flex_shrink_0();
+  match images.get(url, 64, cx) {
+    Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Contain)),
+    None => frame.rounded(RADIUS_SM).bg(rgb(PLACEHOLDER)),
+  }
+}
+
 /// Size of the emoji heading a reaction's tooltip, and of the avatars beside the names under it.
 const REACTORS_EMOJI: Pixels = FONT_DISPLAY;
 const REACTOR_FACE: f32 = 20.;
 
-/// A reaction's tooltip: the emoji large, then each person who reacted with it, avatar and name. "Loading…" while the
-/// answer is on its way; the emoji alone when it failed or was dropped. Reading `reactors` here is what redraws it in
-/// place when the answer comes.
-fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, message_id: &str, emoji: &SharedString, cx: &App) -> Div {
-  let tip = v_flex().py_1().gap_1().child(
-    div()
-      .text_size(REACTORS_EMOJI)
-      .line_height(REACTORS_EMOJI * 1.25)
-      .child(emoji_font::text(emoji.clone())),
-  );
-  match reactors.read(cx).of(message_id, emoji) {
+/// Reading `reactors` here redraws the tooltip in place when the list of people arrives.
+fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, msg: &Message, ix: usize, cx: &App) -> Div {
+  let tip = v_flex().py_1().gap_1();
+  let Some(reaction) = msg.reactions.get(ix) else {
+    return tip;
+  };
+  let face = match reaction.image_url.as_deref() {
+    Some(url) => h_flex()
+      .gap_2()
+      .child(reaction_image(images, url, REACTORS_EMOJI, cx))
+      .child(div().text_size(FONT_SM).child(reaction.emoji.clone()))
+      .into_any_element(),
+    None => emoji_font::text(reaction.emoji.clone()).into_any_element(),
+  };
+  let tip = tip.child(div().text_size(REACTORS_EMOJI).line_height(REACTORS_EMOJI * 1.25).child(face));
+  match reactors.read(cx).of(&msg.id, reaction) {
     Some(Answer::Waiting) => tip.child(div().text_color(rgb(MUTED)).child("Loading…")),
     Some(Answer::People(users)) => tip.children(users.iter().map(|user| {
       h_flex()
@@ -2508,12 +2649,12 @@ fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, message_id: &str, 
   }
 }
 
-fn react(core: &Core, group: &GroupId, topic: &str, id: &str, emoji: &str, add: bool) {
+fn react(core: &Core, msg: &Message, reaction: Reaction, add: bool) {
   core.send(Command::React {
-    group: group.clone(),
-    topic_id: topic.to_string(),
-    message_id: id.to_string(),
-    emoji: emoji.to_string(),
+    group: msg.group.clone(),
+    topic_id: msg.topic_id.clone(),
+    message_id: msg.id.clone(),
+    reaction,
     add,
   });
 }
@@ -2524,6 +2665,101 @@ mod tests {
   use gchat_core::SpanKind;
   use gchat_core::local_instant;
   use jiff::civil::date;
+
+  #[test]
+  fn who_reacted_is_asked_again_once_a_custom_emoji_is_known() {
+    use gchat_core::Reaction;
+    let party = |uuid: &str, token: Option<&str>| Reaction {
+      count: 1,
+      custom_uuid: Some(uuid.into()),
+      custom_token: token.map(Into::into),
+      ..Reaction::named(":launch-party:")
+    };
+    let asked = super::Asked {
+      reaction: party("e1", None),
+      answer: super::Answer::Failed,
+    };
+    assert!(asked.is_for(&party("e1", None)));
+    assert!(!asked.is_for(&party("e1", Some("t1"))), "known now");
+    assert!(!asked.is_for(&party("e2", None)), "another emoji of the same shortcode");
+  }
+
+  #[test]
+  fn custom_emoji_stay_inside_multiline_links_and_find_hits() {
+    use super::{EMOJI_SPACE, Segment, Target, find_style};
+    use gchat_core::Span;
+
+    let text = "first\n:launch:\nlast :launch: @team";
+    let picture = SpanKind::CustomEmoji {
+      url: "demo:emoji/launch-party.png".into(),
+      shortcode: ":launch:".into(),
+      wire: None,
+    };
+    let spans = [
+      Span {
+        range: 0..19,
+        kind: SpanKind::Link("https://example.com".into()),
+      },
+      Span { range: 6..14, kind: picture.clone() },
+      Span { range: 20..28, kind: picture },
+      Span {
+        range: 29..34,
+        kind: SpanKind::Mention("member".into()),
+      },
+    ];
+    let segment = Segment::new(text, 0..text.len(), &spans, 1);
+    let label = format!("first\n{EMOJI_SPACE}\nlast");
+    assert_eq!(
+      segment.shown.as_str(),
+      format!("{label} {EMOJI_SPACE} {MENTION_PAD}@team{MENTION_PAD}")
+    );
+    assert_eq!(segment.links.first(), Some(&(0..label.len())));
+    assert!(matches!(segment.targets.first(), Some(Target::Url(url)) if url == "https://example.com"));
+    let mention = segment.links.last().and_then(|r| segment.shown.get(r.clone()));
+    assert_eq!(mention, Some(format!("{MENTION_PAD}@team{MENTION_PAD}").as_str()));
+    let slots = segment.custom.as_deref().expect("two inline pictures");
+    assert!(
+      segment
+        .fonts
+        .iter()
+        .any(|(range, family)| { range == &slots[0].slot && family.as_ref() == crate::theme::SYSTEM_FONT })
+    );
+    let highlights = segment.with_find(vec![(7..8, find_style(false)), (10..11, find_style(true))]);
+    assert!(highlights.iter().any(|(range, style)| {
+      segment.shown.get(range.clone()) == Some(EMOJI_SPACE)
+        && range.start == 6
+        && style.background_color == find_style(true).background_color
+    }));
+
+    // A hit starting partway through the link must not be discarded or remove the underline.
+    let highlights = segment.with_find(vec![(16..18, find_style(true))]);
+    let hit = highlights
+      .iter()
+      .find(|(range, _)| segment.shown.get(range.clone()) == Some("as"));
+    let (_, style) = hit.expect("the middle of 'last' in the link");
+    assert!(style.underline.is_some());
+    assert_eq!(style.background_color, find_style(true).background_color);
+    assert_eq!(style.color, find_style(true).color);
+    assert!(highlights.iter().any(|(range, style)| {
+      segment.shown.get(range.clone()) == Some("t") && style.underline.is_some() && style.background_color.is_none()
+    }));
+  }
+
+  #[test]
+  fn custom_emoji_without_an_image_keep_visible_searchable_text() {
+    let text = ":launch:";
+    let emoji = gchat_core::Span {
+      range: 0..text.len(),
+      kind: SpanKind::CustomEmoji {
+        url: String::new(),
+        shortcode: text.into(),
+        wire: None,
+      },
+    };
+    let segment = super::Segment::new(text, 0..text.len(), &[emoji], 1);
+    assert_eq!(segment.shown.as_str(), text);
+    assert!(segment.custom.is_none());
+  }
 
   #[test]
   fn irc_times_fill_their_column() {
@@ -2709,6 +2945,70 @@ mod tests {
     let answered = [msg("t", "t", "you", 1), msg("r", "t", "me", 2), msg("n", "n", "you", 3)];
     assert_eq!(last(&answered[..], None), None);
     assert_eq!(last(&answered[..], Some("t")), Some("r"));
+  }
+
+  #[test]
+  fn posts_under_another_name_or_picture_start_a_run() {
+    use super::{Row, build_rows, build_thread_rows};
+    use gchat_core::{GroupId, Message};
+    use std::sync::Arc;
+    // Ids `m0`, `m1`, …, a second apart: replies to `m0` when `reply`, else messages of the main list.
+    let messages = |sender: &str, profiles: &[(&str, Option<&str>)], reply: bool| -> Vec<Arc<Message>> {
+      (0_i64..)
+        .zip(profiles)
+        .map(|(ix, (name, avatar))| {
+          let id = format!("m{ix}");
+          let reply = reply && ix > 0;
+          Arc::new(Message {
+            topic_id: if reply { "m0".into() } else { id.clone() },
+            text: id.clone(),
+            id,
+            reply,
+            group: GroupId::Space("s".into()),
+            sender_id: sender.into(),
+            sender_name: (*name).into(),
+            sender_avatar: avatar.map(str::to_string),
+            spans: Vec::new(),
+            time: ix * 1_000_000,
+            update_time: 0,
+            edited: false,
+            system: false,
+            reactions: Vec::new(),
+            attachments: Vec::new(),
+            cards: Vec::new(),
+            quote: None,
+            starred: false,
+            pending: false,
+            failed: false,
+          })
+        })
+        .collect()
+    };
+    let heads = |rows: &[Row]| rows.iter().map(|row| row.head).collect::<Vec<_>>();
+    let (launch, build) = (Some("https://example.com/launch.png"), Some("https://example.com/build.png"));
+    let posts = [
+      ("Launch alerts", launch),
+      ("Launch alerts", launch),
+      ("Build alerts", launch),
+      ("Build alerts", build),
+      ("Build alerts", build),
+      ("Build alerts", None),
+    ];
+    let expected = [true, false, true, true, false, true];
+    let main = build_rows(&messages("bot", &posts, false), "me", |_| None);
+    assert_eq!(heads(&main), expected);
+    // The rows still act on the account that posted.
+    assert!(main.iter().all(|row| row.msg.sender_id == "bot"));
+
+    // The same in a thread, whose first reply always starts a run.
+    let mut thread = vec![("Launch alerts", launch)];
+    thread.extend(posts);
+    let panel = build_thread_rows(&messages("bot", &thread, true), "m0", "me").expect("the thread's starter");
+    assert_eq!(heads(&panel[1..]), expected);
+
+    // The user's own message going out may carry another copy of their profile than the ones already sent.
+    let own = [("Jordan Park", launch), ("Jordan Park", None)];
+    assert_eq!(heads(&build_rows(&messages("me", &own, false), "me", |_| None)), [true, false]);
   }
 
   #[test]

@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use gchat_core::Calendar;
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
@@ -10,19 +11,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::civil::Date;
 
-use crate::calendar::round_button;
+use crate::calendar::{CalendarView, round_button};
 use crate::calendar_layout::today;
 use crate::conv_list::hint;
 use crate::meet::{MeetView, new_button, solid_button};
-use crate::meet_logic::{empty_title, week_of};
+use crate::meet_logic::{bulk_choices, empty_title, week_of};
+use crate::settings::Settings;
 use crate::theme::{
   ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XL, FONT_XS, MUTED, POPOVER,
-  RADIUS_LG, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+  RADIUS_LG, RADIUS_MD, RADIUS_XS, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
 };
-use crate::ui::{Icon, avatar, icon};
+use crate::ui::{Icon, appear, avatar, icon};
 
 /// Widest the day row and the list get, so that a wide window does not pull them apart.
 const CONTENT_WIDTH: f32 = 880.0;
+/// Least height of what is under the day row and the calendar picker: in a short window the picker gives way, and
+/// scrolls.
+const LIST_MIN_HEIGHT: f32 = 120.0;
 /// Widest the Calls tab gets.
 const CALLS_WIDTH: f32 = 560.0;
 /// The date and its calendar icon, which open the date picker.
@@ -49,8 +54,151 @@ impl MeetView {
         .size_full()
         .max_w(px(CONTENT_WIDTH))
         .child(self.day_row(cx))
-        .children(below),
+        .when(self.calendars_open, |body| body.child(self.calendar_picker(cx)))
+        .child(v_flex().flex_1().min_h(px(LIST_MIN_HEIGHT)).children(below)),
     )
+  }
+
+  /// Which calendars feed the meetings list: the same hide list as the Calendar view.
+  fn calendar_picker(&self, cx: &Context<Self>) -> impl IntoElement {
+    let calendars = self.store.read(cx).calendar.calendars.clone();
+    let hidden = cx.global::<Settings>().calendar_hidden.clone();
+    let (mine, others): (Vec<&Calendar>, Vec<&Calendar>) =
+      calendars.iter().partition(|calendar| calendar.access.can_write());
+    let ids: Vec<String> = calendars.iter().map(|calendar| calendar.id.clone()).collect();
+    let (can_select, can_deselect) = bulk_choices(&ids, &hidden);
+    let shown_ids = ids.clone();
+    appear(
+      "meet-calendars",
+      v_flex()
+        .id("meet-calendar-picker")
+        .mx_4()
+        .mb_2()
+        .p_2()
+        .gap_1()
+        .max_h(px(280.))
+        .overflow_y_scroll()
+        .rounded(RADIUS_LG)
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(POPOVER))
+        .child(
+          h_flex()
+            .flex_shrink_0()
+            .h(px(26.))
+            .px_2()
+            .gap_2()
+            .items_center()
+            .child(
+              div()
+                .flex_1()
+                .text_size(FONT_SM)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("Calendars"),
+            )
+            .child(Self::calendar_action(
+              "meet-calendars-all",
+              "Select all",
+              can_select,
+              move |_, _, cx| CalendarView::set_calendars_hidden(&shown_ids, false, cx),
+            ))
+            .child(Self::calendar_action(
+              "meet-calendars-none",
+              "Deselect all",
+              can_deselect,
+              move |_, _, cx| CalendarView::set_calendars_hidden(&ids, true, cx),
+            )),
+        )
+        .when(!mine.is_empty(), |panel| {
+          panel.child(Self::calendar_list("My calendars", &mine, &hidden))
+        })
+        .when(!others.is_empty(), |panel| {
+          panel.child(Self::calendar_list("Other calendars", &others, &hidden))
+        }),
+    )
+  }
+
+  /// Select all or Deselect all. Both always show, so neither moves under the pointer; one with nothing to change is
+  /// dimmed and takes no click.
+  fn calendar_action(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+  ) -> Stateful<Div> {
+    div()
+      .id(id)
+      .px_2()
+      .h(px(26.))
+      .flex()
+      .items_center()
+      .rounded(RADIUS_MD)
+      .text_size(FONT_SM)
+      .text_color(rgb(if enabled { ACCENT } else { MUTED }))
+      .when(enabled, |button| {
+        button
+          .cursor_pointer()
+          .hover(|style| style.bg(rgb(ROW_HOVER)))
+          .on_click(on_click)
+      })
+      .when(!enabled, |button| button.opacity(0.6))
+      .child(label)
+  }
+
+  fn calendar_list(name: &'static str, calendars: &[&Calendar], hidden: &[String]) -> Div {
+    let mut list = v_flex().flex_shrink_0().child(
+      div()
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .text_size(FONT_SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(MUTED))
+        .child(name),
+    );
+    for calendar in calendars {
+      let checked = !hidden.contains(&calendar.id);
+      let id = calendar.id.clone();
+      list = list.child(
+        h_flex()
+          .id(SharedString::from(format!("meet-calendar-{}", calendar.id)))
+          .h(px(30.))
+          .px_2()
+          .gap_2p5()
+          .items_center()
+          .rounded(RADIUS_MD)
+          .cursor_pointer()
+          .hover(|style| style.bg(rgb(ROW_HOVER)))
+          .on_click(move |_, _, cx| CalendarView::toggle_calendar(&id, cx))
+          .child(
+            div()
+              .size(px(16.))
+              .flex()
+              .flex_shrink_0()
+              .items_center()
+              .justify_center()
+              .rounded(RADIUS_XS)
+              .border_2()
+              .border_color(data_color(calendar.color))
+              .when(checked, |bx| {
+                bx.bg(data_color(calendar.color))
+                  .child(icon(Icon::Check, 12., WHITE).text_color(ink_on(calendar.color)))
+              }),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .truncate()
+              .text_size(FONT_MD)
+              .text_color(rgb(TEXT))
+              .child(calendar.name.clone()),
+          ),
+      );
+    }
+    list
   }
 
   /// The date on the left, with the date picker behind it, and the week on the right.
@@ -179,30 +327,33 @@ impl MeetView {
     list
   }
 
-  /// What the list says when the day has no meetings, with the way to make one.
-  fn empty_state(&self, cx: &Context<Self>) -> Div {
-    let busy = self.store.read(cx).meet.creating.is_some();
-    v_flex()
-      .flex_1()
-      .min_h_0()
-      .px_6()
-      .gap_2()
-      .items_center()
-      .justify_center()
-      .text_center()
-      .child(
-        div()
-          .text_size(FONT_TITLE)
-          .text_color(rgb(TEXT))
-          .child(empty_title(self.day, today())),
-      )
-      .child(
-        div()
-          .text_size(FONT_LG)
-          .text_color(rgb(MUTED))
-          .child("Schedule a meeting or enjoy the free time"),
-      )
-      .child(div().pt_2().child(new_button("meet-new-empty", cx.entity(), busy)))
+  /// What the list says when it has no meetings, with the way to make one. While calendars are hidden it says so: the
+  /// day may have meetings on those.
+  fn empty_state(&self, cx: &Context<Self>) -> Stateful<Div> {
+    let store = self.store.read(cx);
+    let busy = store.meet.creating.is_some();
+    let ids: Vec<String> = store.calendar.calendars.iter().map(|calendar| calendar.id.clone()).collect();
+    let (title, advice) = match bulk_choices(&ids, &cx.global::<Settings>().calendar_hidden) {
+      (true, false) => ("No calendars selected".into(), "Choose calendars to see their meetings"),
+      (true, true) => (
+        "No meetings on the selected calendars".into(),
+        "Choose more calendars to see their meetings",
+      ),
+      (false, _) => (empty_title(self.day, today()), "Schedule a meeting or enjoy the free time"),
+    };
+    // Auto margins center the text while it fits, and leave its top in reach of the scroll when it does not.
+    v_flex().id("meet-empty").flex_1().min_h_0().overflow_y_scroll().child(
+      v_flex()
+        .my_auto()
+        .flex_shrink_0()
+        .px_6()
+        .gap_2()
+        .items_center()
+        .text_center()
+        .child(div().text_size(FONT_TITLE).text_color(rgb(TEXT)).child(title))
+        .child(div().text_size(FONT_LG).text_color(rgb(MUTED)).child(advice))
+        .child(div().pt_2().child(new_button("meet-new-empty", cx.entity(), busy))),
+    )
   }
 
   // The Calls tab.

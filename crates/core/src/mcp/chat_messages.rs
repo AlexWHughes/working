@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::chat::{Reads, SENDING_OFF, directory, find_message, label, mentions, offline, resolve};
 use super::shared::{loose_flag, loose_switch, loose_text, parse, read_only, writes};
 use crate::engine::{Carried, Engine};
-use crate::model::{CardAction, Group, Message, User};
+use crate::model::{CardAction, Group, Message, Reaction, User, is_unicode_emoji};
 
 /// The tools that only read: always listed.
 const READS: [&str; 1] = ["who_reacted"];
@@ -60,7 +60,7 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
       "properties": {
         "conversation": { "type": "string", "description": "The conversation's id (dm/… or space/…) or name." },
         "message": { "type": "string", "description": MESSAGE },
-        "emoji": { "type": "string", "description": "Only this emoji, such as 👍. Leave out for every emoji on the message." }
+        "emoji": { "type": "string", "description": "Only this emoji, such as 👍, or a custom emoji's shortcode as read_conversation shows it, such as :launch-party:. Leave out for every emoji on the message." }
       },
       "required": ["conversation", "message"],
       "additionalProperties": false
@@ -82,7 +82,7 @@ read_conversation first and write the whole new text, not only the change.",
         "properties": {
           "conversation": { "type": "string", "description": CONVERSATION },
           "message": { "type": "string", "description": MESSAGE },
-          "text": { "type": "string", "description": "The whole new text. Google Chat formatting works: *bold*, _italic_, `code`, and three backticks on the lines around a code block. To mention a member, write @ and their full name (@Jordan Park); in a space or a group chat, @all mentions everyone there." }
+          "text": { "type": "string", "description": "The whole new text. Google Chat formatting works: *bold*, _italic_, `code`, and three backticks on the lines around a code block. To mention a member, write @ and their full name (@Jordan Park); in a space or a group chat, @all mentions everyone there. A custom emoji already in the message stays when its shortcode, such as :launch-party:, stays in the text exactly as read_conversation shows it." }
         },
         "required": ["conversation", "message", "text"],
         "additionalProperties": false
@@ -115,7 +115,7 @@ Everyone in the conversation sees it.",
         "properties": {
           "conversation": { "type": "string", "description": CONVERSATION },
           "message": { "type": "string", "description": MESSAGE },
-          "emoji": { "type": "string", "description": "The emoji itself, such as 👍, ❤️ or 😂, not its name." },
+          "emoji": { "type": "string", "description": "The emoji itself, such as 👍, ❤️ or 😂, not its name. A custom emoji is its shortcode, such as :launch-party:; Working sends only one read_conversation shows on this message." },
           "remove": { "type": "boolean", "description": "Take the user's reaction back instead. Default false." }
         },
         "required": ["conversation", "message", "emoji"],
@@ -402,12 +402,22 @@ fn own(message: &Message, me: &str, what: &str) -> Result<(), String> {
 /// The emoji itself, not its name: `👍`, never `thumbsup` or `:+1:`.
 fn emoji_of(text: &str) -> Result<&str, String> {
   let emoji = text.trim();
-  if emoji.is_empty() || emoji.chars().any(|c| c.is_ascii_alphabetic() || c == ':' || c.is_whitespace()) {
-    return Err(format!(
-      "Nothing was changed: \"{text}\" is not an emoji. Pass the emoji itself, such as 👍 or ❤️, not its name."
-    ));
+  if custom_shortcode(emoji) || is_unicode_emoji(emoji) {
+    return Ok(emoji);
   }
-  Ok(emoji)
+  Err(format!(
+    "Nothing was changed: \"{text}\" is not an emoji. Pass the emoji itself, such as 👍 or ❤️, not its name. A custom emoji is its shortcode, such as :launch-party:."
+  ))
+}
+
+/// A custom emoji's shortcode, as Chat writes it: `:launch-party:`.
+fn custom_shortcode(emoji: &str) -> bool {
+  let Some(inner) = emoji.strip_prefix(':').and_then(|rest| rest.strip_suffix(':')) else {
+    return false;
+  };
+  !inner.is_empty()
+    && inner.chars().any(|c| c.is_ascii_alphabetic())
+    && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// The mentions of `text` in `group`; the members are asked for only when the text can hold one.
@@ -478,20 +488,81 @@ fn card_button<'a>(message: &'a Message, button: &str) -> Result<(&'a str, &'a C
 
 // ---- Tools ----
 
+/// `reaction` with what Google Chat knows it by: as it is, else, for a custom emoji the engine's copy of the message
+/// has only the shortcode of, as `seen`, the copy a read showed, has it. `None` when neither says which emoji it is.
+fn known(reaction: Reaction, seen: Option<&Message>) -> Option<Reaction> {
+  if reaction.is_known() {
+    return Some(reaction);
+  }
+  let mut same = seen?
+    .reactions
+    .iter()
+    .filter(|shown| shown.is_known() && shown.same_emoji(&reaction));
+  let found = same.next()?;
+  // Two custom emoji can share a shortcode: which one is meant is then not known either.
+  same.next().is_none().then(|| found.clone())
+}
+
+/// Why an emoji `known` does not find is not sent.
+fn unknown_emoji(emoji: &str, message: &Message) -> String {
+  format!(
+    "Working cannot tell which emoji {emoji} is on #{}. Call read_conversation again, then pass the emoji itself, \
+such as 👍, or a custom emoji's shortcode it shows on the message.",
+    message.id
+  )
+}
+
+/// The emoji `who_reacted` asks about, each as it is written and as Google Chat knows it: `emoji`, else the first of
+/// those on the message.
+fn to_ask(message: &Message, seen: Option<&Message>, emoji: Option<&str>) -> Vec<(String, Option<Reaction>)> {
+  let mut asked: Vec<Reaction> = message
+    .reactions
+    .iter()
+    .filter(|reaction| emoji.is_none_or(|emoji| reaction.emoji == emoji))
+    .take(EMOJI_READ)
+    .cloned()
+    .collect();
+  if let Some(emoji) = emoji
+    && asked.is_empty()
+  {
+    asked.push(Reaction::named(emoji));
+  }
+  asked
+    .into_iter()
+    .map(|reaction| (reaction.emoji.clone(), known(reaction, seen)))
+    .collect()
+}
+
+/// The reaction `react_to_message` adds or takes back; `None` when the user already gave it.
+fn to_change(message: &Message, seen: Option<&Message>, emoji: &str, remove: bool) -> Result<Option<Reaction>, String> {
+  let mut same = message.reactions.iter().filter(|reaction| reaction.emoji == emoji);
+  let existing = same.next();
+  if same.next().is_some() {
+    return Err(format!(
+      "Nothing was changed: more than one reaction on #{} uses {emoji}.",
+      message.id
+    ));
+  }
+  let reaction = match (remove, existing) {
+    (false, Some(held)) if held.mine => return Ok(None),
+    (true, Some(held)) if held.mine => held.clone(),
+    (true, _) => {
+      return Err(format!("Nothing was changed: you have not reacted {emoji} to #{}.", message.id));
+    },
+    (false, held) => held.cloned().unwrap_or_else(|| Reaction::named(emoji)),
+  };
+  known(reaction, seen)
+    .map(Some)
+    .ok_or_else(|| unchanged(unknown_emoji(emoji, message)))
+}
+
 async fn who_reacted(engine: &Arc<Engine>, reads: &Reads, arguments: Value) -> Result<String, String> {
   let args: WhoArgs = parse(arguments)?;
   let group = resolve(&directory(engine), &args.conversation, false)?;
   let message = message_in(engine, reads, &group, &args.message)?;
-  let emojis: Vec<String> = match args.emoji {
-    Some(emoji) => vec![emoji],
-    None => message
-      .reactions
-      .iter()
-      .take(EMOJI_READ)
-      .map(|reaction| reaction.emoji.clone())
-      .collect(),
-  };
-  if emojis.is_empty() {
+  let seen = reads.seen(&group.id, &message.id);
+  let asked = to_ask(&message, seen.as_deref(), args.emoji.as_deref());
+  if asked.is_empty() {
     return Ok(format!("No one reacted to #{} in {}.", message.id, label(&group)));
   }
   let me = me(engine);
@@ -503,9 +574,13 @@ async fn who_reacted(engine: &Arc<Engine>, reads: &Reads, arguments: Value) -> R
     }
   };
   let mut out = format!("Reactions to #{} in {}:", message.id, label(&group));
-  for emoji in &emojis {
+  for (emoji, reaction) in &asked {
+    let Some(reaction) = reaction else {
+      let _ = write!(out, "\n{emoji}: not read. {}", unknown_emoji(emoji, &message));
+      continue;
+    };
     let people = engine
-      .reactors(&group.id, &message.topic_id, &message.id, emoji)
+      .reactors(&group.id, &message.topic_id, &message.id, reaction)
       .await
       .map_err(offline)?;
     if people.is_empty() {
@@ -563,28 +638,13 @@ async fn react_to_message(engine: &Arc<Engine>, reads: &Reads, arguments: Value)
   let args: ReactArgs = parse(arguments)?;
   let emoji = emoji_of(&args.emoji)?;
   let (group, message) = target(engine, reads, &args.conversation, &args.message)?;
-  let mine = message
-    .reactions
-    .iter()
-    .any(|reaction| reaction.mine && reaction.emoji == emoji);
-  match (args.remove, mine) {
-    (false, true) => {
-      return Ok(format!("You already reacted {emoji} to #{}; nothing was changed.", message.id));
-    },
-    (true, false) => {
-      return Err(format!("Nothing was changed: you have not reacted {emoji} to #{}.", message.id));
-    },
-    _ => {},
-  }
+  let seen = reads.seen(&group.id, &message.id);
+  let Some(reaction) = to_change(&message, seen.as_deref(), emoji, args.remove)? else {
+    return Ok(format!("You already reacted {emoji} to #{}; nothing was changed.", message.id));
+  };
   let add = !args.remove;
   engine
-    .react(
-      group.id.clone(),
-      message.topic_id.clone(),
-      message.id.clone(),
-      emoji.to_string(),
-      add,
-    )
+    .react(group.id.clone(), message.topic_id.clone(), message.id.clone(), reaction, add)
     .await
     .map_err(|error| format!("Nothing was changed: {error:#}."))?;
   reads.forget(&group.id, &message.id);
@@ -690,12 +750,17 @@ async fn start_meet(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
 
 #[cfg(test)]
 mod tests {
-  use super::{CardArgs, EditArgs, ReactArgs, StarArgs, WhoArgs, card_button, emoji_of, list, own, reference, usable};
+  use super::{
+    CardArgs, EditArgs, ReactArgs, StarArgs, WhoArgs, card_button, emoji_of, list, own, reference, to_ask, to_change,
+    usable,
+  };
+  use crate::engine::{reaction_request, reactors_request};
   use crate::mcp::chat::resolve;
   use crate::mcp::shared::parse;
   use crate::model::{
-    Card, CardAction, CardButton, CardSection, Group, GroupId, GroupKind, Message, Notify, Placement,
+    Card, CardAction, CardButton, CardSection, Group, GroupId, GroupKind, Message, Notify, Placement, Reaction,
   };
+  use crate::proto;
   use serde_json::json;
   use std::sync::Arc;
 
@@ -789,9 +854,119 @@ mod tests {
   fn an_emoji_is_the_character_not_its_name() {
     assert_eq!(emoji_of(" 👍 "), Ok("👍"));
     assert_eq!(emoji_of("❤️"), Ok("❤️"));
-    for name in ["thumbsup", ":+1:", "", "👍 ❤️"] {
+    assert_eq!(emoji_of(" :launch-party: "), Ok(":launch-party:"));
+    for name in ["thumbsup", ":+1:", "", "👍 ❤️", ":"] {
       assert!(emoji_of(name).is_err(), "{name}");
     }
+  }
+
+  /// A message with the custom reaction `:launch-party:` of two people.
+  fn cheered(uuid: Option<&str>, token: Option<&str>, mine: bool) -> Message {
+    let mut cheered = message("m", "jp");
+    cheered.reactions = vec![Reaction {
+      count: 2,
+      mine,
+      custom_uuid: uuid.map(Into::into),
+      custom_token: token.map(Into::into),
+      ..Reaction::named(":launch-party:")
+    }];
+    cheered
+  }
+
+  /// What Google Chat is told of an emoji: its Unicode characters, and a custom one's uuid, shortcode, and token.
+  fn told(emoji: Option<&proto::Emoji>) -> (Option<&str>, Option<[&str; 3]>) {
+    let emoji = emoji.unwrap();
+    let custom = emoji.custom_emoji.as_ref().map(|custom| {
+      [&custom.uuid, &custom.shortcode, &custom.read_token].map(|field| field.as_deref().unwrap_or_default())
+    });
+    (emoji.unicode.as_deref(), custom)
+  }
+
+  const PARTY: (Option<&str>, Option<[&str; 3]>) = (None, Some(["e1", ":launch-party:", "t1"]));
+
+  #[test]
+  fn a_custom_reaction_only_a_read_showed_goes_out_as_itself() {
+    // No history is loaded: the message is the read's copy.
+    let read = cheered(Some("e1"), Some("t1"), false);
+    let reaction = to_change(&read, Some(&read), ":launch-party:", false).unwrap().unwrap();
+    let request = reaction_request(&read.group, "t".into(), "m".into(), &reaction, true).unwrap();
+    assert_eq!(told(request.emoji.as_ref()), PARTY);
+    for emoji in [None, Some(":launch-party:")] {
+      let asked = to_ask(&read, Some(&read), emoji);
+      let [(_, Some(reaction))] = asked.as_slice() else {
+        panic!("one emoji to ask about: {asked:?}");
+      };
+      let request = reactors_request(&read.group, "t".into(), "m".into(), reaction).unwrap();
+      assert_eq!(told(request.emoji.as_ref()), PARTY);
+    }
+  }
+
+  #[test]
+  fn a_read_completes_a_custom_reaction_the_engine_holds_in_part() {
+    let read = cheered(Some("e1"), Some("t1"), true);
+    for held in [cheered(None, None, true), cheered(Some("e1"), None, true)] {
+      let reaction = to_change(&held, Some(&read), ":launch-party:", true).unwrap().unwrap();
+      let request = reaction_request(&held.group, "t".into(), "m".into(), &reaction, false).unwrap();
+      assert_eq!(told(request.emoji.as_ref()), PARTY);
+      assert!(to_ask(&held, Some(&read), None)[0].1.is_some());
+    }
+    // Another custom emoji of the same shortcode is not the one held.
+    let other = cheered(Some("e2"), Some("t2"), true);
+    assert!(to_change(&cheered(Some("e1"), None, true), Some(&other), ":launch-party:", true).is_err());
+  }
+
+  #[test]
+  fn a_custom_reaction_nothing_identifies_is_refused() {
+    let bare = message("m", "jp");
+    let partial = cheered(Some("e1"), None, false);
+    for (held, seen) in [
+      (&bare, None),
+      (&bare, Some(&bare)),
+      (&partial, None),
+      (&partial, Some(&partial)),
+    ] {
+      let refused = to_change(held, seen, ":launch-party:", false).unwrap_err();
+      assert!(refused.starts_with("Nothing was changed"), "{refused}");
+      assert_eq!(
+        to_ask(held, seen, Some(":launch-party:")),
+        [(":launch-party:".to_string(), None)]
+      );
+    }
+    // The other emoji of the message are still read.
+    let mut mixed = partial;
+    mixed.reactions.push(Reaction { count: 1, ..Reaction::named("👍") });
+    let asked = to_ask(&mixed, None, None);
+    assert_eq!(
+      asked.iter().map(|(_, known)| known.is_some()).collect::<Vec<_>>(),
+      [false, true]
+    );
+  }
+
+  #[test]
+  fn a_shared_shortcode_cannot_pick_a_reaction_to_change() {
+    let mut both = cheered(Some("e1"), Some("t1"), false);
+    both.reactions.extend(cheered(Some("e2"), Some("t2"), true).reactions);
+    for remove in [true, false] {
+      let error = to_change(&both, None, ":launch-party:", remove).unwrap_err();
+      assert!(error.contains("more than one reaction"), "{error}");
+    }
+  }
+
+  #[test]
+  fn a_unicode_reaction_needs_nothing_from_the_message() {
+    let bare = message("m", "jp");
+    let thumbs = to_change(&bare, None, "👍", false).unwrap().unwrap();
+    let request = reaction_request(&bare.group, "t".into(), "m".into(), &thumbs, true).unwrap();
+    assert_eq!(told(request.emoji.as_ref()), (Some("👍"), None));
+    assert_eq!(to_ask(&bare, None, Some("👍")), [("👍".to_string(), Some(thumbs.clone()))]);
+    assert_eq!(to_ask(&bare, None, None), []);
+    assert!(
+      to_change(&bare, None, "👍", true).is_err(),
+      "nothing of the user's to take back"
+    );
+    let mut given = bare;
+    given.reactions = vec![Reaction { count: 1, mine: true, ..thumbs }];
+    assert_eq!(to_change(&given, None, "👍", false), Ok(None), "given already");
   }
 
   #[test]
