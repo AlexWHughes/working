@@ -1,181 +1,322 @@
-import type { VNode } from "preact";
+import type { ComponentChildren, VNode } from "preact";
 import { Code } from "../components";
 import { Article, type Page } from "../layout";
 import { href } from "../site";
 
+const endpoint = "http://127.0.0.1:3021/mcp";
+const claude = `claude mcp add --scope user --transport http working ${endpoint} --header "Authorization: Bearer <token>"`;
+const client = `{
+  "mcpServers": {
+    "working": {
+      "type": "http",
+      "url": "${endpoint}",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}`;
+
+type Tool = readonly [name: string, description: string];
+
 type Group = {
   id: string;
-  title: string;
-  lede: string;
-  tools: (readonly [string, string])[];
+  label: string;
+  readNote: ComponentChildren;
+  read: readonly Tool[];
+  permission: string;
+  writeNote: ComponentChildren;
+  write: readonly Tool[];
 };
 
-const groups: Group[] = [
+const groups: readonly Group[] = [
   {
     id: "chat",
-    title: "Chat",
-    lede: "Google Chat. A conversation can be named the way a person would: a name, part of one, or an id. Reading changes nothing: messages stay unread.",
-    tools: [
-      ["inbox", "The unread conversations, newest first, each with its unread messages."],
-      ["recent_activity", "Every conversation waiting on a reply from you in the last 24 hours."],
+    label: "Google Chat",
+    readNote: (
+      <>
+        Reading leaves messages unread. A full name, a unique part of a name, or a conversation ID
+        works for lookups. Use the <code>#id</code> at the end of a message to act on it.
+      </>
+    ),
+    read: [
+      [
+        "inbox",
+        "Lists unread chats and their messages, newest chats first. Muted and mentions-only chats count but stay out of the list unless you include them.",
+      ],
+      [
+        "recent_activity",
+        "Shows the last 24 hours of activity, starting with conversations that need a reply.",
+      ],
       [
         "find_conversations",
-        "A direct message, group chat, space, or app by name, part of a name, or email.",
+        "Finds direct messages, group chats, spaces, and apps by name or email and returns their IDs.",
       ],
       [
         "read_conversation",
-        "The messages of one conversation, oldest first, with thread replies under the message they answer.",
+        "Reads a chat or one thread, oldest messages first, with replies under each message. It can also show the messages around a search result.",
       ],
-      ["search_messages", "The text of messages in every conversation, however old."],
+      [
+        "search_messages",
+        "Searches for whole words across chats, with optional filters for a conversation or sender.",
+      ],
+      ["who_reacted", "Lists who reacted to a message, grouped by reaction."],
+      [
+        "conversation_details",
+        "Shows members, roles, history, notifications, and what you can change.",
+      ],
+      [
+        "hidden_conversations",
+        "Lists the hidden and blocked conversations that other searches skip.",
+      ],
+      ["sidebar_sections", "Lists sidebar sections in order, with IDs and conversation counts."],
+      ["my_status", "Shows your presence, custom status, and Do Not Disturb schedules."],
+    ],
+    permission: "Let agents send messages",
+    writeNote: (
+      <>
+        This also lets agents manage members and delete spaces you own. For{" "}
+        <code>send_message</code>, use the full conversation name or ID. The server requires a{" "}
+        <code>read_conversation</code> call for that chat since the last send. All connected agents
+        share that check.
+      </>
+    ),
+    write: [
       [
         "send_message",
-        "Text, files, or both to one conversation the agent has read. Listed only with Let agents send messages.",
+        "Posts text, files from your computer, or both as you. It can reply in a thread or quote a message.",
       ],
+      ["edit_message", "Replaces the text of a message you sent. Everyone sees the edit."],
+      ["delete_message", "Permanently deletes one of your messages for everyone in the chat."],
+      ["forward_message", "Shares a message in a chat, with an optional note above it."],
+      ["react_to_message", "Adds or removes your reaction."],
+      ["star_message", "Adds or removes a star. Only you see it."],
+      ["click_card_button", "Presses a button that sends an action back to a Chat app."],
+      [
+        "mark_read",
+        "Marks a chat read through the newest message. Others can see this if read receipts are on.",
+      ],
+      ["mark_unread", "Marks a chat unread from a specific message or the newest one."],
+      ["start_meet", "Creates a Meet link and posts it in the chat without joining the meeting."],
+      [
+        "start_chat",
+        "Opens a direct message or group chat, reusing a chat with the same people if one exists.",
+      ],
+      ["create_space", "Creates a space you own and invites the people you specify."],
+      [
+        "add_members",
+        "Adds people to a space or group chat. They can see its history if history is on.",
+      ],
+      ["remove_member", "Removes someone from a space by full name or email."],
+      ["set_member_role", "Makes someone a space owner, manager, or member."],
+      [
+        "edit_space",
+        "Renames a space or group chat, edits a space's description or guidelines, or changes chat history settings.",
+      ],
+      ["leave_conversation", "Leaves a space or group chat. You need an invitation to return."],
+      [
+        "delete_space",
+        "Permanently deletes a space you own, including its messages and files, for every member.",
+      ],
+      [
+        "block_conversation",
+        "Blocks or unblocks a person. Blocking a space also leaves it, and this tool cannot unblock it.",
+      ],
+      [
+        "conversation_settings",
+        "Pins, mutes, hides, or restores a chat, changes its notifications, or moves it to a sidebar section.",
+      ],
+      [
+        "edit_section",
+        "Creates, renames, or reorders sidebar sections. Built-in sections can only move.",
+      ],
+      [
+        "delete_section",
+        "Removes a custom section and returns its chats to their default sections.",
+      ],
+      ["set_my_status", "Changes your presence, custom status, or Do Not Disturb setting."],
+      ["set_dnd_schedules", "Replaces all Do Not Disturb schedules. An empty list clears them."],
     ],
   },
   {
     id: "mail",
-    title: "Mail",
-    lede: "Gmail. Reading leaves threads unread. The ten tools that send and change mail are listed only with Let agents send and change mail; without it they answer that writing mail is turned off.",
-    tools: [
+    label: "Gmail",
+    readNote: (
+      <>
+        The <strong>Mail</strong> group leaves unread threads unread. Working clears the temporary
+        folder for downloaded messages and attachments when it starts. Move files you want to keep.
+      </>
+    ),
+    read: [
       [
         "mail_inbox",
-        "The newest threads of the Inbox, Starred, Sent, All mail, or one of your labels, 50 a page.",
+        "Lists the newest threads in Inbox, Starred, Sent, All Mail, or a label, 50 per page.",
       ],
-      ["mail_search", "The threads that match Gmail's own search words, as in its search box."],
+      ["mail_search", "Searches with Gmail queries such as is:unread has:attachment."],
       [
         "mail_read_thread",
-        "The emails of one thread, oldest first, as plain text: each email's id, who wrote it, to, copied, and hidden copies on your own sent emails, when, its files numbered, and its body without the earlier emails it quotes. A draft not sent is marked as one.",
+        "Reads a thread as plain text, oldest email first, with sender, recipients, date, message IDs, and numbered files. It flags drafts and omits quoted replies by default.",
+      ],
+      [
+        "mail_labels",
+        "Lists your labels and their unread counts, including nested labels as Parent/Child.",
+      ],
+      [
+        "mail_attachment",
+        "Saves an attachment up to 25 MB, returns its path, and includes the contents of text files.",
       ],
       [
         "mail_html",
-        "Saves the emails of one thread as HTML pages in Working's own folder, one page an email, as the email looks in Gmail, with the pictures inside it embedded. An agent opens a page in a browser or prints it to a PDF.",
+        "Saves each email as an HTML page with quoted replies and embedded Gmail images. Open it in a browser to print to PDF.",
       ],
       [
         "mail_eml",
-        "Saves the emails of one thread as .eml files in Working's own folder, each the email exactly as it was sent, with every header, part, and attached file, for archiving it or opening it in another mail program. A draft has none, and files over 25 MB are refused.",
+        "Saves original .eml files with headers and attachments. Skips drafts and messages over 25 MB.",
       ],
-      ["mail_labels", "Your own labels, nested ones as Parent/Child, with their unread counts."],
-      [
-        "mail_attachment",
-        "Saves one file of an email in Working's own folder, which Working empties when it starts, and gives a text file's text too. Files over 25 MB are refused.",
-      ],
-      [
-        "mail_send",
-        "Sends a new email from your address to the people in to, cc, and bcc, with a subject and a body the agent writes in Markdown, which Working turns into formatted HTML, or as its own HTML. Files from your computer go with it, 25 MB together at most, and a picture the agent puts in the email by its path on your computer goes inside it. Your Gmail signature is added unless the agent asks not to.",
-      ],
-      [
-        "mail_reply",
-        "Answers in a thread, quoting the email as Gmail does: the newest one from someone else, or the one message names. reply_all answers everyone. The recipients are the ones Gmail's Reply and Reply all pick; the agent does not choose them. Files and pictures go as with mail_send.",
-      ],
-      [
-        "mail_forward",
-        "Sends an email on as a new email on a thread of its own, with Fwd: before the subject, the email quoted under what the agent writes, and the email's attached files and pictures. The agent can add files from your computer.",
-      ],
+    ],
+    permission: "Let agents send and change mail",
+    writeNote: (
+      <>
+        Sends go out immediately from your address. For review, ask the agent to use{" "}
+        <code>mail_draft</code> instead. Write the body in Markdown or HTML. Working adds your Gmail
+        signature by default. Use absolute paths for attachments and inline images, up to 25 MB
+        combined.
+      </>
+    ),
+    write: [
       [
         "mail_draft",
-        "Saves a new email, with to, cc, and bcc, or a reply in your Gmail Drafts without sending it, for you to look over, with files and pictures as mail_send sends them. Given a draft it saved, it replaces that draft instead of making a new one.",
+        "Saves a message or reply in Gmail Drafts without sending it. Passing a draft ID replaces the entire draft.",
       ],
       [
         "mail_send_draft",
-        "Sends a draft the agent saved, exactly as saved. After Working restarts, you send it from Gmail's Drafts.",
+        "Sends a draft exactly as the agent saved it. After Working restarts, send it from Gmail instead.",
       ],
       [
         "mail_discard_draft",
-        "Discards a draft the agent saved; nothing is sent. After Working restarts, you discard it in Gmail's Drafts.",
+        "Deletes an agent's draft without sending it. After Working restarts, discard it in Gmail.",
       ],
-      ["mail_archive", "Moves threads out of the inbox, or back into it."],
-      ["mail_mark", "Marks threads read or unread."],
-      ["mail_star", "Stars threads, or takes the star off."],
+      ["mail_send", "Sends a new email with a subject and To, Cc, or Bcc recipients."],
       [
-        "mail_label",
-        "Puts your own labels on threads, or takes them off. Making a label is left to Gmail.",
+        "mail_reply",
+        "Replies in the thread, by default to the newest email from someone else. Gmail picks the recipients for Reply or Reply all.",
+      ],
+      [
+        "mail_forward",
+        "Forwards an email in a new thread with its images and attachments. You can add more files.",
+      ],
+      ["mail_archive", "Moves threads out of the inbox or puts them back."],
+      ["mail_mark", "Marks threads read or unread."],
+      ["mail_star", "Stars the newest email in each thread or clears all its stars."],
+      ["mail_label", "Adds or removes existing labels. Create labels in Gmail."],
+      [
+        "mail_trash",
+        "Moves threads to Trash by exact ID. Restore them in Gmail before it permanently deletes them after 30 days.",
       ],
     ],
   },
   {
     id: "calendar",
-    title: "Calendar",
-    lede: "Google Calendar. The four tools that change events are listed only with Let agents change events. Guests are emailed only when the agent asks for it.",
-    tools: [
-      ["calendar_list", "Your calendars and what you may do in each."],
-      ["calendar_events", "Your events in a date range: today and the next 7 days unless asked."],
+    label: "Google Calendar",
+    readNote: (
+      <>
+        Times use the local time on the computer running Working. Use a date for an all-day event or
+        include a time, as in <code>2026-12-15T14:30</code>.
+      </>
+    ),
+    read: [
+      ["calendar_list", "Lists calendars, their IDs, and your access to each one."],
+      [
+        "calendar_events",
+        "Finds events by date, calendar, or keyword. The default range covers today and the next 7 days.",
+      ],
       [
         "calendar_get_event",
-        "One event in full, with its description, organizer, and whether it repeats.",
+        "Shows one event with its description, organizer, guests, and repeat details.",
       ],
-      ["calendar_create_event", "A new event in your calendar."],
-      ["calendar_update_event", "Changes to an event: only what the agent passes."],
-      ["calendar_delete_event", "Deletes an event."],
-      ["calendar_respond", "Answers an invitation: accept, decline, or maybe."],
+    ],
+    permission: "Let agents change events",
+    writeNote: (
+      <>
+        To edit, delete, or respond to a recurring event, set <code>scope</code> to{" "}
+        <code>this</code> for one occurrence or <code>all</code> for the series. Creating, changing,
+        or deleting an event emails guests only with <code>notify</code> set to <code>true</code>.
+      </>
+    ),
+    write: [
+      [
+        "calendar_create_event",
+        "Creates an event with a title and start time. It can add guests, a Meet link, a reminder, or a repeat schedule, or reserve focus or out-of-office time.",
+      ],
+      [
+        "calendar_update_event",
+        "Changes only the fields supplied. A guest list replaces the whole list.",
+      ],
+      ["calendar_delete_event", "Deletes an event from your calendar."],
+      [
+        "calendar_respond",
+        "Accepts, declines, or answers maybe. The organizer sees your response.",
+      ],
     ],
   },
   {
     id: "meet",
-    title: "Meet",
-    lede: "Google Meet. The tools that make a meeting and act in a call are listed only with Let agents act in Meet.",
-    tools: [
-      [
-        "meet_create_meeting",
-        "A new meeting's link, to share with whoever should join. It is in no chat and on no calendar.",
-      ],
-      [
-        "meet_upcoming",
-        "Your calendar events in the next 7 days that have a Meet link, soonest first.",
-      ],
+    label: "Google Meet",
+    readNote: (
+      <>
+        On every platform, agents can find upcoming meetings and, with write access, create links.
+        The <code>meet_call</code> tools work only during a call in Working on macOS. On Linux and
+        Windows, calls open in your browser.
+      </>
+    ),
+    read: [
+      ["meet_upcoming", "Lists events with a Meet link in the next 7 days, soonest first."],
       [
         "meet_call",
-        "The call you are in, on macOS: who is in it, who speaks, whose hand is up, and its chat.",
+        "Shows participants, active speakers, raised hands, screen sharing, join requests, notes status, and call chat.",
       ],
-      ["meet_call_mute", "Turns your microphone off or on in that call."],
-      ["meet_call_camera", "Turns your camera on or off in that call."],
-      ["meet_call_hand", "Raises or lowers your hand in that call."],
-      ["meet_call_say", "Writes a message in that call's chat, as you."],
-      ["meet_call_admit", "Lets in someone who asks to join that call."],
-      ["meet_call_deny", "Refuses someone who asks to join that call."],
-      ["meet_call_notes", "Has Gemini take notes of that call, or stop."],
-      ["meet_call_leave", "Leaves that call."],
+    ],
+    permission: "Let agents act in Meet",
+    writeNote: "You join the call yourself. Other participants see actions an agent takes as you.",
+    write: [
+      [
+        "meet_create_meeting",
+        "Creates a link without posting it in Chat or adding a calendar event.",
+      ],
+      ["meet_call_mute", "Mutes or unmutes your microphone."],
+      ["meet_call_camera", "Turns your camera on or off."],
+      ["meet_call_hand", "Raises or lowers your hand."],
+      ["meet_call_say", "Posts a message as you in the call chat."],
+      ["meet_call_admit", "Lets someone into the call by name."],
+      ["meet_call_deny", "Rejects someone's request to join by name."],
+      [
+        "meet_call_notes",
+        "Starts or stops Gemini notes and, by default, transcription. Everyone in the call gets a notice.",
+      ],
+      ["meet_call_leave", "Leaves the call and closes its window."],
     ],
   },
 ];
 
-const claude =
-  'claude mcp add --scope user --transport http working http://127.0.0.1:3021/mcp --header "Authorization: Bearer <contents of mcp-token>"';
+const nav = [
+  { id: "setup", label: "Connect an agent" },
+  { id: "manual", label: "Manual setup" },
+  { id: "access", label: "Permissions" },
+  ...groups,
+];
 
-const client = `{
-  "mcpServers": {
-    "working": {
-      "type": "http",
-      "url": "http://127.0.0.1:3021/mcp",
-      "headers": { "Authorization": "Bearer <contents of mcp-token>" }
-    }
-  }
-}`;
-
-function Tools({ group }: { group: Group }): VNode {
+function Tools({ tools }: { tools: readonly Tool[] }): VNode {
   return (
-    <section>
-      <h3 id={group.id}>{group.title}</h3>
-      <p>{group.lede}</p>
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Tool</th>
-            <th scope="col">What it returns or does</th>
-          </tr>
-        </thead>
-        <tbody>
-          {group.tools.map(([name, text]) => (
-            <tr>
-              <td>
-                <code>{name}</code>
-              </td>
-              <td>{text}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
+    <dl class="mcp-tools">
+      {tools.map(([name, description]) => (
+        <div key={name}>
+          <dt>
+            <code>{name}</code>
+          </dt>
+          <dd>{description}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -183,96 +324,103 @@ function Mcp(): VNode {
   return (
     <Article
       crumb="MCP server"
-      title="An MCP server for Google Chat, Gmail, Calendar, and Meet"
-      lede="Working serves one MCP server, so AI agents on your computer can catch up on your Google Chat, read and answer your Gmail, check your calendar, and make Meet links. Each group of tools has its own switch and is off until you turn it on."
+      title="Working's MCP server"
+      lede="Connect an AI agent to Google Chat, Gmail, Calendar, and Meet through the Model Context Protocol (MCP). The server runs on your computer and uses the Google account you signed in with."
+      nav={nav}
     >
-      <section>
-        <h2>Turn it on</h2>
+      <section id="setup">
+        <h2>Connect an agent</h2>
         <ol>
           <li>
             Install Working for <a href={href("/mac/")}>Mac</a>, <a href={href("/linux/")}>Linux</a>
-            , or <a href={href("/windows/")}>Windows</a>, and sign in.
+            , or <a href={href("/windows/")}>Windows</a>. Sign in and leave Working open.
           </li>
           <li>
-            Open Settings, then Agents, and turn on the tool groups you want: Chat, Mail, Calendar,
-            and Meet. Sending chat messages, sending and changing mail, and changing events each
-            have a second switch under their group. The Calendar, Meet, and Mail tools also need
-            their feature on in Settings, Features.
+            Open <strong>Settings</strong>, then <strong>Agents</strong>. Turn on the groups you
+            need: Chat, Mail, Calendar, or Meet. Leave each group's second switch off for read-only
+            access.
           </li>
           <li>
-            Choose Add to an agent in the same place, pick your agent, and copy its setup. Copy link
-            and Copy token are there too.
+            Next to <strong>Add to an agent</strong>, click <strong>Choose</strong>. Select Claude
+            Code, Codex, Grok, Pi, omp, Hermes, OpenClaw, or Antigravity and copy the command.
+          </li>
+          <li>
+            Run the command in a terminal, or in omp itself for omp. If Hermes asks for the token,
+            use <strong>Copy token</strong> in Working. The setup applies to all your projects.
           </li>
         </ol>
+        <p>
+          Ask your agent to list the tools on the <code>working</code> server. With Chat on, try
+          asking, "Which conversations need a reply?" Reading through MCP leaves chats unread.
+        </p>
       </section>
 
-      <section>
-        <h2>Connect an agent</h2>
+      <section id="manual" class="mcp-connection">
+        <h2>Manual setup</h2>
         <p>
-          By default the server listens on your computer only, at{" "}
-          <code>http://127.0.0.1:3021/mcp</code>, and takes one token. Change, on the Address row in
-          Settings, Agents, sets where it listens: an address such as <code>0.0.0.0</code> shares it
-          with your network. It speaks MCP over HTTP. With Claude Code:
+          Working listens for MCP requests over HTTP at <code>{endpoint}</code> by default. Every
+          request needs a token. In these examples, replace <code>&lt;token&gt;</code>, including
+          the brackets, with the value from <strong>Copy token</strong>.
         </p>
+        <h3>Claude Code</h3>
         <Code>{claude}</Code>
+        <h3>Clients with an MCP configuration file</h3>
         <p>
-          Add to an agent in Settings, Agents has the setup for Codex, Grok, Pi, omp, Hermes,
-          OpenClaw, and Antigravity too, for every project. Many other clients take a block like
-          this one:
+          If your client uses <code>mcpServers</code>, add this entry to its JSON configuration:
         </p>
         <Code>{client}</Code>
         <p>
-          The token can also be the last part of the path, as in{" "}
-          <code>http://127.0.0.1:3021/mcp/&lt;token&gt;</code>, for an agent that only takes a URL.
-          It is in <code>~/.config/working/mcp-token</code> on macOS and Linux, and in{" "}
-          <code>%APPDATA%\working\mcp-token</code> on Windows. It is a secret: anyone who has it can
-          use every tool you turned on. Settings replaces it with a new one.
+          If the client only accepts a URL, choose <strong>Copy link</strong>. The link includes the
+          token in the path: <code>{endpoint}/&lt;token&gt;</code>.
         </p>
       </section>
 
-      <section>
-        <h2>What an agent can do</h2>
+      <section id="access">
+        <h2>Permissions</h2>
         <p>
-          The server tells the agent its name, <code>working</code>, and lists the tools of the
-          groups that are on. A tool of a group that is off is not listed.
+          All groups start off. Working only lists and runs tools in the groups you enable. Mail,
+          Calendar, and Meet must also be on under <strong>Settings</strong>,{" "}
+          <strong>Features</strong>. With no active groups, the server stops listening.
         </p>
-        {groups.map((group) => (
-          <Tools group={group} />
-        ))}
+        <p>
+          <strong>Each write switch grants access to every write tool in its group.</strong> An
+          agent that can save drafts can also send mail. To block all account changes regardless of
+          the switches, start Working with <code>WORKING_READONLY=1</code>.
+        </p>
+        <h3>Protect the token</h3>
+        <p>
+          Anyone who can reach the server and has the token can use every tool you enabled. Keep
+          copied commands and links private. If you share one by mistake, choose{" "}
+          <strong>Replace</strong> under <strong>Agents</strong> and update each client with the
+          replacement token.
+        </p>
+        <p>
+          Working stores the token in <code>~/.config/working/mcp-token</code> on macOS and Linux by
+          default, or <code>%APPDATA%\working\mcp-token</code> on Windows. Linux uses{" "}
+          <code>$XDG_CONFIG_HOME/working/mcp-token</code> if you set that variable.
+        </p>
+        <h3>Network access</h3>
+        <p>
+          Keep the default address for access on this computer only. Under <strong>Agents</strong>,
+          choose <strong>Change</strong> next to <strong>Address</strong> to set the IP address and
+          port. Binding to <code>0.0.0.0</code> exposes the server to your network. Working rejects
+          requests from web pages with a nonlocal origin.
+        </p>
       </section>
 
-      <section>
-        <h2>What keeps it safe</h2>
-        <ul>
-          <li>
-            Every tool group is off until you turn it on, and with every group off the server does
-            not listen. Turning Calendar, Meet, or Mail off in Settings, Features turns its tools
-            off too, whatever their own switch says.
-          </li>
-          <li>
-            By default it listens on your computer only. Another address in Settings, Agents makes
-            it reachable from your network.
-          </li>
-          <li>
-            Every request needs the token, and a request from a web page on another address is
-            refused.
-          </li>
-          <li>
-            Sending a chat message has its own switch, and a message goes only to a conversation the
-            agent has read since its last send.
-          </li>
-          <li>
-            Sending and changing mail has its own switch. An email an agent sends is real: it
-            reaches its recipients at once, from your address. An agent can save it in your Gmail
-            Drafts instead, for you to look over before it goes.
-          </li>
-          <li>Changing events has its own switch.</li>
-          <li>
-            Run with <code>WORKING_READONLY=1</code> and every tool that sends or changes something
-            refuses, whatever the switches say.
-          </li>
-        </ul>
-      </section>
+      {groups.map((group) => (
+        <section key={group.id} id={group.id}>
+          <h2>{group.label}</h2>
+          <h3>Read tools</h3>
+          <p>{group.readNote}</p>
+          <Tools tools={group.read} />
+          <h3>Write tools</h3>
+          <p>
+            Requires <strong>{group.permission}</strong>. {group.writeNote}
+          </p>
+          <Tools tools={group.write} />
+        </section>
+      ))}
     </Article>
   );
 }
@@ -280,8 +428,8 @@ function Mcp(): VNode {
 export const mcp: Page = {
   path: "/mcp/",
   crumb: "MCP server",
-  title: "MCP server for Google Chat, Gmail, and Calendar | Working",
+  title: "Google Chat, Gmail, Calendar, and Meet MCP server | Working",
   description:
-    "Working serves a local MCP server for Google Chat, Gmail, Google Calendar, and Meet. Each tool group has its own switch, and sending and changing are separate.",
+    "Set up Working's local MCP server for Claude Code, Codex, and other agents. Check which tools can read or change your chats, email, events, and calls.",
   body: Mcp,
 };

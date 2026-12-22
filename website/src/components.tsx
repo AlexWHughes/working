@@ -1,4 +1,5 @@
 import type { ComponentChildren, VNode } from "preact";
+import { Icon } from "./icons";
 import { type Shot, shotUrl } from "./images";
 import { href, site } from "./site";
 
@@ -39,29 +40,35 @@ export function Download({ children }: { children: ComponentChildren }): VNode {
   return (
     <p class="actions">
       <a class="button" href={site.releases}>
+        <Icon name="download" />
         {children}
       </a>
-      <a href={href("/#install")}>Other systems</a>
+      <a class="text-link" href={href("/#install")}>
+        Other systems
+      </a>
     </p>
   );
 }
 
-const exceptions = [
-  ["Next or previous conversation", "Alt+Down, Alt+Up"],
-  ["Newest unread conversation", "Shift+Alt+Down"],
-  ["Open or close the sidebar", "Ctrl+Shift+S"],
+const shortcuts = [
+  ["Find a conversation", "⌘K", "Ctrl+K"],
+  ["Next conversation", "⌥⌘↓", "Alt+Down"],
+  ["Previous conversation", "⌥⌘↑", "Alt+Up"],
+  ["Newest unread conversation", "⇧⌥⌘↓", "Shift+Alt+Down"],
+  ["Show or hide the sidebar", "⌃⌘S", "Ctrl+Shift+S"],
+  ["Browse Gmail labels", "⌘L", "Ctrl+L"],
+  ["Send an email or reply", "⌘Return", "Ctrl+Enter"],
+  ["Preview themes", "⇧⌘T", "Ctrl+Shift+T"],
 ] as const;
 
-/** The shortcuts Linux and Windows share. */
-export function Shortcuts(): VNode {
+export function Shortcuts({ mac = false }: { mac?: boolean }): VNode {
   return (
-    <section>
+    <section id="shortcuts">
       <h2>Keyboard shortcuts</h2>
       <p>
-        Ctrl takes the place of Cmd: <kbd>Ctrl+K</kbd> jumps to any conversation, and{" "}
-        <kbd>Ctrl+1</kbd> to <kbd>Ctrl+4</kbd> open Home, Calendar, Meet, and Mail. In Mail,{" "}
-        <kbd>Ctrl+L</kbd> opens the labels and <kbd>Ctrl+Enter</kbd> sends an email or a reply.
-        These differ from the Mac:
+        By default, <kbd>{mac ? "⌘1" : "Ctrl+1"}</kbd> through <kbd>{mac ? "⌘4" : "Ctrl+4"}</kbd>{" "}
+        open Home, Calendar, Meet, and Mail, in that order. To change a number, right-click a view
+        or conversation and choose <strong>Assign shortcut</strong>.
       </p>
       <table>
         <thead>
@@ -71,29 +78,40 @@ export function Shortcuts(): VNode {
           </tr>
         </thead>
         <tbody>
-          {exceptions.map(([action, keys]) => (
+          {shortcuts.map(([action, command, control]) => (
             <tr>
               <td>{action}</td>
               <td>
-                <kbd>{keys}</kbd>
+                <kbd>{mac ? command : control}</kbd>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p>Settings and the app's menus show each shortcut the way your system writes it.</p>
     </section>
   );
 }
 
-/** Where the app keeps its files on one system. */
-export function Files(props: { settings: string; cache: string; note?: string }): VNode {
+export function Files(props: {
+  settings: string;
+  cache: string;
+  children?: ComponentChildren;
+}): VNode {
   return (
-    <section>
-      <h2>Where Working keeps its files</h2>
+    <section id="files">
+      <h2>File locations</h2>
+      <ul>
+        <li>
+          Settings and Google session: <code>{props.settings}</code>
+        </li>
+        <li>
+          Cache: <code>{props.cache}</code>
+        </li>
+        {props.children}
+      </ul>
       <p>
-        Settings, the Google session, and the MCP token live in <code>{props.settings}</code>. The
-        cache lives in <code>{props.cache}</code>. {props.note}
+        Keep the settings folder private. It contains your session cookies in{" "}
+        <code>cookies.json</code> and the MCP token in <code>mcp-token</code>.
       </p>
     </section>
   );

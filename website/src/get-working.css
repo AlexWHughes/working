@@ -1,0 +1,89 @@
+.get-install {
+  background: var(--wash);
+}
+
+.get-layout {
+  display: grid;
+  gap: 2rem 6%;
+  padding-block: clamp(4rem, 8vw, 7rem);
+}
+
+@media (min-width: 52rem) {
+  .get-layout {
+    grid-template-columns: 4fr 5fr;
+  }
+}
+
+.get-intro {
+  align-self: center;
+}
+
+.get-intro p {
+  margin-block: 1rem;
+  color: var(--muted);
+}
+
+.get-list {
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.get-list > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.get-list :is(a, summary) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 1.25rem;
+  color: var(--ink);
+  font-size: 1.1875rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.get-list :is(a, summary):is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+
+.get-list svg {
+  flex: none;
+}
+
+.get-list a svg:first-child {
+  font-size: 2.25rem;
+}
+
+.get-list a span {
+  flex: 1;
+}
+
+.get-list small {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.get-list summary::-webkit-details-marker {
+  display: none;
+}
+
+.get-list summary svg {
+  transform: rotate(90deg);
+}
+
+.get-list details[open] svg {
+  transform: rotate(-90deg);
+}
+
+.get-list p {
+  padding: 0 2rem 1.25rem 0;
+  color: var(--muted);
+}

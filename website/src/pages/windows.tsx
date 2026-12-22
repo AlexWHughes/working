@@ -8,74 +8,87 @@ function Windows(): VNode {
   return (
     <Article
       crumb="Windows"
-      title="Google Chat and Gmail for Windows"
-      lede="Working is a native app for Google Chat, Gmail, Google Calendar, and Meet on Windows, on x64 and Arm64: system notifications, keyboard shortcuts, and a start from a local cache instead of a browser tab."
+      title="Working for Windows"
+      lede="Install Google Chat, Gmail, and Calendar in one desktop app for your Windows account. The x64 and Arm64 installers don't need administrator rights."
+      actions={<Download>Download for Windows</Download>}
+      preview={
+        <Screenshot
+          shot={shots.windows}
+          alt="Working on Windows in the Ayu Dark theme, with the Google Chat sidebar beside a photo of ramen"
+          sizes="(min-width: 76rem) 36rem, (min-width: 60rem) 48vw, 100vw"
+          eager
+        />
+      }
+      nav={[
+        { id: "install", label: "Install" },
+        { id: "start-menu", label: "Start menu" },
+        { id: "mail-meet", label: "Mail and Meet" },
+        { id: "updates", label: "Updates" },
+        { id: "shortcuts", label: "Shortcuts" },
+        { id: "files", label: "File locations" },
+      ]}
     >
-      <Download>Download for Windows</Download>
-      <Screenshot
-        shot={shots.windows}
-        alt="Working, a native Google Chat and Gmail app, on Windows with Windows' own window buttons, in the Ayu Dark theme and the Google Chat layout: the sidebar beside a chat with a photo of a bowl of ramen"
-        sizes="(min-width: 48rem) 46rem, 100vw"
-        eager
-      />
-
-      <section>
-        <h2>Install</h2>
+      <section id="install">
+        <h2>Choose the Windows installer</h2>
         <ol>
           <li>
-            Download the <code>-setup.exe</code> for your architecture from the{" "}
-            <a href={site.releases}>latest release</a>.
+            Open the <a href={site.releases}>release on GitHub</a>. Under <strong>Assets</strong>,
+            choose the file ending in <code>_x64-setup.exe</code> for an x64 PC or{" "}
+            <code>_arm64-setup.exe</code> for Windows on Arm.
           </li>
           <li>
-            Run it. SmartScreen warns because the installer is not code-signed: choose More info,
-            then Run anyway.
+            Run the installer. <strong>SmartScreen warns because the installer is unsigned.</strong>{" "}
+            If you trust the download, choose <strong>More info</strong>, then{" "}
+            <strong>Run anyway</strong>.
           </li>
-          <li>Open Working from the Start Menu and sign in with Google on the welcome screen.</li>
+          <li>Open Working from the Start menu and sign in with Google on the welcome screen.</li>
         </ol>
-      </section>
-
-      <section>
-        <h2>What the installer does</h2>
         <p>
-          It sets Working up for your user only, with no administrator rights, and installs the
-          Microsoft WebView2 runtime if it is missing. Notifications show only for the installed
-          app, whose Start Menu shortcut carries the app's identity.
+          The installer adds Microsoft WebView2 for your account if it's missing. Working uses it
+          for sign-in and to display HTML emails.
         </p>
       </section>
 
-      <section>
-        <h2>What Windows has</h2>
-        <ul>
-          <li>
-            Google Chat, Mail, Calendar, and Meet's meeting list, as on macOS. Emails render in
-            WebView2.
-          </li>
-          <li>No call window: Meet opens in your browser.</li>
-          <li>Notifications for new messages, new mail, and event reminders.</li>
-          <li>No unread count: Windows has none on a taskbar icon.</li>
-        </ul>
-      </section>
-
-      <section>
-        <h2>Known limits</h2>
+      <section id="start-menu">
+        <h2>Start menu and notifications</h2>
         <p>
-          In Mail, an email scrolled partly out of the reading pane keeps drawing past the pane,
-          over the Mail toolbar and the thread list. On Windows the web view library cannot clip an
-          email to a scrolling pane.
+          Windows recognizes Working by its Start menu shortcut. Only the installed app shows
+          notifications for messages, new mail, and event reminders. The taskbar icon doesn't show
+          an unread count.
         </p>
       </section>
 
-      <section>
+      <section id="mail-meet">
+        <h2>Mail and Meet</h2>
+        <p>
+          Working loads your inbox from a local cache while it checks Gmail. Open a thread beside
+          the list, or in its place if the window is narrow. You can reply without leaving the
+          reading pane.
+        </p>
+        <p>
+          Open Meet to see the day's meetings or enter a code or link. When you join from Meet,
+          Calendar, or a chat, the call opens in your default browser.
+        </p>
+      </section>
+
+      <section id="updates">
         <h2>Updates</h2>
-        <p>Working downloads a new release and runs its installer when you restart the app.</p>
+        <p>
+          Working downloads updates and runs the installer when you restart the app. It refreshes
+          the Start menu shortcut but won't restore a desktop shortcut you removed.
+        </p>
       </section>
 
       <Shortcuts />
-      <Files
-        settings="%APPDATA%\working"
-        cache="%LOCALAPPDATA%\dev.felipefdl.working\cache"
-        note="The web views keep their data in %LOCALAPPDATA%\dev.felipefdl.working\WebView2."
-      />
+      <Files settings="%APPDATA%\working" cache="%LOCALAPPDATA%\dev.felipefdl.working\cache">
+        <li>
+          WebView2 data: <code>%LOCALAPPDATA%\dev.felipefdl.working\WebView2</code>
+        </li>
+        <li>
+          Update installer: <code>%LOCALAPPDATA%\dev.felipefdl.working\updates</code>. Working
+          removes this folder on the next launch.
+        </li>
+      </Files>
     </Article>
   );
 }
@@ -83,8 +96,8 @@ function Windows(): VNode {
 export const windows: Page = {
   path: "/windows/",
   crumb: "Windows",
-  title: "Google Chat and Gmail for Windows: native app | Working",
+  title: "Google Chat and Gmail for Windows | Working",
   description:
-    "Working is a native Windows app for Google Chat, Gmail, Calendar, and Meet on x64 and Arm64. Per-user installer with no admin rights and notifications.",
+    "Install Working on Windows x64 or Arm64 without administrator rights. Use Google Chat, Gmail, and Calendar on your desktop and join Meet in your browser.",
   body: Windows,
 };

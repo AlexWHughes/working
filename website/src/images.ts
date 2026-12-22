@@ -27,7 +27,6 @@ export const shots = {
   calendar: await shot("calendar.png", "google-calendar-desktop-app-week-view"),
   meet: await shot("meet.png", "google-meet-desktop-app-meetings"),
   mail: await shot("mail.png", "gmail-desktop-app-reading-pane"),
-  mailLabels: await shot("mail-labels.png", "gmail-desktop-app-labels"),
   themes: await shot("themes.png", "google-chat-desktop-app-themes"),
   settings: await shot("settings.png", "google-chat-desktop-app-settings"),
   windows: await shot("windows.png", "google-chat-windows-app"),
@@ -60,6 +59,7 @@ export async function writeImages(out: string): Promise<void> {
   // The social card is drawn by card.ts and committed, so it is only copied.
   const jobs: Promise<unknown>[] = [
     Bun.write(join(out, "favicon.svg"), favicon),
+    Bun.write(join(out, "alpine.svg"), Bun.file(join(import.meta.dir, "alpine.svg"))),
     Bun.write(join(out, "og.jpg"), Bun.file(join(import.meta.dir, "card.jpg"))),
   ];
   const encode = async (target: string, source: string, run: () => Bun.Image): Promise<void> => {
