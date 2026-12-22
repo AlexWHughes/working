@@ -15,8 +15,6 @@ use gpui_webview::WebView;
 use wry::{NewWindowResponse, PageLoadEvent};
 
 use crate::chrome;
-#[cfg(target_os = "macos")]
-use crate::permissions;
 use crate::root::TOP_BAR_HEIGHT;
 use crate::session;
 use crate::store::Store;
@@ -102,9 +100,6 @@ impl WelcomeView {
     }
     self.error = None;
     self.phase = Phase::SignIn;
-    // Hybrid passkeys talk to a phone over Bluetooth; without the prompt, sign-in never offers them.
-    #[cfg(target_os = "macos")]
-    permissions::request_bluetooth();
     Self::open_login(window, cx);
     cx.notify();
   }
