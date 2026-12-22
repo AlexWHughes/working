@@ -52,6 +52,7 @@
 - When the page lands on Google's sign-in (`http::asks_sign_in`), the client answers `SignedOut`, `Event::SignedOut` goes out, and `session.log` gets a line naming the service, once until the session opens again.
 - Any other failure stays `MailFailed` or `CalendarFailed`.
 - The sign-in (`welcome.rs` `session_looks_complete`, `scripts/login.sh`) saves only a session with the `accounts.google.com` sign-in cookies (`LSID` and kin): without them Chat opens, and Gmail and Calendar are sent to sign in.
+- If Google offers a one-time security code under **Try another way**, **Get a code with your passkey** in Working opens <https://g.co/sc> in the default browser. Choose the same Google account and enter the code on Google's original sign-in page. Availability depends on Workspace policy.
 
 ## Cookies (`cookies.json`)
 

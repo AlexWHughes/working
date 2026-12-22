@@ -9,7 +9,7 @@ This document is the human-readable contract. The values live in the files the t
 | Field | Value | Lives in |
 |-------|-------|----------|
 | Edition | 2024 | Root `Cargo.toml` |
-| MSRV | Rust 1.100.0 | `rust-version` in root `Cargo.toml`, also in `clippy.toml` |
+| MSRV | Rust 1.100.1 | `rust-version` in root `Cargo.toml`, also in `clippy.toml` |
 | Workspace | Virtual root `Cargo.toml`, resolver `"3"` | Root `Cargo.toml` |
 | Layout | `crates/core` for the chat engine, `crates/app` for the GPUI application, `crates/meet` for call media | `crates/` |
 | Format | `cargo fmt --all`: 120 columns, 2 spaces | `rustfmt.toml` |
@@ -28,7 +28,7 @@ This document is the human-readable contract. The values live in the files the t
   - `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`
   - `indexing_slicing`, `string_slice`, `as_conversions`
   - `print_stdout`, `print_stderr`, `dbg_macro`
-  - `await_holding_lock`, `await_holding_refcell_ref`
+  - `await_holding_lock`, `await_holding_refcell_ref`, `await_holding_invalid_type` (entered tracing spans)
   - `allow_attributes_without_reason`
 - Tests can unwrap, expect, panic, print, and index through `allow-*-in-tests` in `clippy.toml`. Production code cannot.
 - Prefer `#[expect(..., reason = "...")]` over bare `#[allow(...)]`.

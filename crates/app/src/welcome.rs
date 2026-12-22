@@ -23,16 +23,33 @@ use crate::store::Store;
 use crate::theme::{
   ACCENT, ACCENT_BG, BG, FIELD, FONT_DISPLAY, FONT_LG, FONT_MD, FONT_SM, MUTED, RADIUS_MD, TEXT, is_light, rgb,
 };
+use crate::ui::{Icon, icon};
 use crate::webview;
 
-// Meet and Google account pages accept Safari; a Chrome agent in a `WebKit` view (macOS `WKWebView`, Linux
-// `WebKitGTK`) is often refused, so sign-in presents `gchat_core::user_agent`, the engine's Safari agent. Windows'
-// `WebView2` is Chromium and keeps its own agent.
 const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?continue=https://chat.google.com/&hl=en";
+const SECURITY_CODE_URL: &str = "https://g.co/sc";
+const SECURITY_CODE_PAGE: &str = "https://myaccount.google.com/signinoptions/two-step-verification/security-code";
 
 enum Nav {
   Loaded(String),
   Open(String),
+  SecurityCode,
+}
+
+/// Keep Google's challenge in place while the browser opens the code generator. Never forward
+/// query parameters from the sign-in page to the browser.
+fn allow_navigation(url: String, new_window: bool, nav: &flume::Sender<Nav>) -> bool {
+  if !url.starts_with("https://") && !url.starts_with("about:") {
+    return false;
+  }
+  let page = url.split_once(['?', '#']).map_or(url.as_str(), |(page, _)| page);
+  let request = match page.trim_end_matches('/') {
+    SECURITY_CODE_URL | SECURITY_CODE_PAGE => Nav::SecurityCode,
+    _ if new_window => Nav::Open(url),
+    _ => return true,
+  };
+  let _ = nav.send(request);
+  false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,11 +128,17 @@ impl WelcomeView {
     };
     webview::build(
       move |builder| {
+        // Meet and Google account pages accept Safari; a Chrome agent in a `WebKit` view (macOS `WKWebView`, Linux
+        // `WebKitGTK`) is often refused, so sign-in presents `gchat_core::user_agent`, the engine's Safari agent.
+        // Windows' `WebView2` is Chromium and keeps its own agent.
         #[cfg(not(target_os = "windows"))]
         let builder = builder.with_user_agent(gchat_core::user_agent());
         builder
           .with_background_color((r, g, b, 255))
-          .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("about:"))
+          .with_navigation_handler({
+            let nav_tx = nav_tx.clone();
+            move |url| allow_navigation(url, false, &nav_tx)
+          })
           .with_on_page_load_handler({
             let nav_tx = nav_tx.clone();
             move |event, url| {
@@ -125,7 +148,7 @@ impl WelcomeView {
             }
           })
           .with_new_window_req_handler(move |url, _| {
-            let _ = nav_tx.send(Nav::Open(url));
+            allow_navigation(url, true, &nav_tx);
             NewWindowResponse::Deny
           })
           .with_url(LOGIN_URL)
@@ -160,21 +183,20 @@ impl WelcomeView {
     self.web = Some(cx.new(|_| web));
     self._nav = Some(cx.spawn_in(window, async move |this, cx| {
       while let Ok(nav) = nav_rx.recv_async().await {
-        let cont = this.update(cx, |this, cx| match nav {
+        let result = this.update(cx, |this, cx| match nav {
+          Nav::SecurityCode => cx.open_url(SECURITY_CODE_URL),
           Nav::Loaded(url) => {
             if chat_signed_in(&url) {
               this.capture(cx);
             }
-            true
           },
           Nav::Open(url) => {
             if let Some(web) = &this.web {
               web.read(cx).raw().load_url(&url).ok();
             }
-            true
           },
         });
-        if !cont.unwrap_or(false) {
+        if result.is_err() {
           break;
         }
       }
@@ -241,23 +263,43 @@ impl WelcomeView {
       )
       .child(div().flex_1())
       .when(signing, |bar| {
-        bar.child(
-          div()
-            .id("welcome-cancel")
+        let action = |id: &'static str| {
+          h_flex()
+            .id(id)
             .occlude()
+            .flex_shrink_0()
             .px_3()
             .h(px(28.))
-            .flex()
             .items_center()
             .rounded(RADIUS_MD)
             .text_size(FONT_MD)
-            .text_color(rgb(MUTED))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(FIELD)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
-            .child("Cancel"),
-        )
+        };
+        bar
+          .child(
+            div()
+              .mx_3()
+              .text_right()
+              .text_size(FONT_SM)
+              .text_color(rgb(MUTED))
+              .child("For passkeys, choose \"Try another way\",\nthen \"Get a one-time security code\" if offered."),
+          )
+          .child(
+            action("security-code")
+              .gap_1()
+              .text_color(rgb(ACCENT))
+              .on_click(|_, _, cx| cx.open_url(SECURITY_CODE_URL))
+              .child("Get a code with your passkey")
+              .child(icon(Icon::ExternalLink, 14., ACCENT)),
+          )
+          .child(
+            action("welcome-cancel")
+              .text_color(rgb(MUTED))
+              .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+              .child("Cancel"),
+          )
       });
     chrome::top_bar(row, TOP_BAR_HEIGHT)
   }
@@ -388,7 +430,7 @@ impl Render for WelcomeView {
 
 #[cfg(test)]
 mod tests {
-  use super::{chat_signed_in, session_looks_complete};
+  use super::{Nav, allow_navigation, chat_signed_in, session_looks_complete};
   use gchat_core::SessionCookie;
 
   fn cookie(name: &str, domain: &str) -> SessionCookie {
@@ -398,6 +440,39 @@ mod tests {
       domain: domain.into(),
       path: "/".into(),
     }
+  }
+
+  #[test]
+  fn code_links_leave_the_sign_in_page_in_place() {
+    let (tx, rx) = flume::unbounded();
+    for link in [
+      "https://g.co/sc",
+      "https://g.co/sc/?hl=en",
+      "https://myaccount.google.com/signinoptions/two-step-verification/security-code#top",
+    ] {
+      for new_window in [false, true] {
+        assert!(!allow_navigation(link.into(), new_window, &tx));
+        assert!(matches!(rx.try_recv(), Ok(Nav::SecurityCode)));
+      }
+    }
+  }
+
+  #[test]
+  fn other_links_stay_in_the_sign_in_view() {
+    let (tx, rx) = flume::unbounded();
+    for link in [
+      "https://accounts.google.com/ServiceLogin?continue=https://g.co/sc",
+      "https://g.co.example/sc",
+      "https://g.co/school",
+    ] {
+      assert!(allow_navigation(link.into(), false, &tx));
+      assert!(!allow_navigation(link.into(), true, &tx));
+      assert!(matches!(rx.try_recv(), Ok(Nav::Open(url)) if url == link));
+    }
+    for new_window in [false, true] {
+      assert!(!allow_navigation("http://g.co/sc".into(), new_window, &tx));
+    }
+    assert!(rx.is_empty());
   }
 
   #[test]

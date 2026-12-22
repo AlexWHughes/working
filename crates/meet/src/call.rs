@@ -20,7 +20,7 @@ use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8, MIME_TYPE_VP9, MediaEngine};
-use rtc::peer_connection::configuration::setting_engine::SettingEngine;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use rtc::rtp::extension::audio_level_extension::AudioLevelExtension;
@@ -333,22 +333,34 @@ async fn view(shared: Arc<Shared>, track: Arc<dyn TrackRemote>) {
   let mut need_whole = true;
   let mut asked: Option<Instant> = None;
   let mut size = (0, 0);
+  let mut paused = true;
   tracing::info!("meet: a picture stream opened");
   loop {
-    let event = match tokio::time::timeout(IDLE, track.poll()).await {
-      Ok(Some(event)) => event,
-      Ok(None) => break,
-      // A section given to another picture gets a new track: this one's reader goes.
-      Err(_) if !locked(&shared.slots).contains(&Some(ssrc)) => break,
-      Err(_) => continue,
+    let next = if paused {
+      Ok(track.poll().await)
+    } else {
+      tokio::time::timeout(IDLE, track.poll()).await
     };
-    let TrackRemoteEvent::OnRtpPacket(packet) = event else {
-      continue;
+    let packet = match next {
+      Ok(Some(TrackRemoteEvent::OnRtpPacket(packet))) => packet,
+      Ok(None) => break,
+      // Switching a section directly to another SSRC need not mute the old track.
+      Err(_) if locked(&shared.slots).contains(&Some(ssrc)) => continue,
+      // A muted track can resume without another on_track. Release its pictures, not its reader.
+      Ok(Some(TrackRemoteEvent::OnMute)) | Err(_) => {
+        paused = true;
+        assembler = Assembler::default();
+        decoder = Decoder::default();
+        need_whole = true;
+        continue;
+      },
+      Ok(Some(_)) => continue,
     };
     let kind = packet.header.payload_type;
     if kind != VP8 && kind != VP9 {
       continue;
     }
+    paused = false;
     let frame = assembler.push(&Part {
       sequence: packet.header.sequence_number,
       timestamp: packet.header.timestamp,
@@ -506,8 +518,9 @@ async fn connection(
     )?;
   }
   let registry = register_default_interceptors(Registry::new(), &mut media)?;
-  let mut settings = SettingEngine::default();
-  settings.set_ice_credentials(ufrag.to_owned(), pwd.to_owned());
+  let settings = SettingEngineBuilder::new()
+    .with_ice_credentials(ufrag.to_owned(), pwd.to_owned())
+    .build();
 
   let (states, state_changes) = mpsc::unbounded_channel();
   // The address this machine reaches the internet from: nothing is sent to learn it.

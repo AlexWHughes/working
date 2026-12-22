@@ -1,14 +1,15 @@
-//! The font emoji are drawn with. On Linux GPUI draws text with cosmic-text and swash, which cannot draw `COLRv1` color
-//! fonts, Fedora's only color emoji font: the app bundles Noto Color Emoji (CBDT bitmaps, which swash draws) as the
-//! family `Working Emoji` and names that family on emoji itself (`docs/workarounds.md`). Elsewhere every function
-//! here leaves the text as it is, and the system's text stack picks the emoji font.
+//! The font emoji are drawn with. On Linux cosmic-text ignores the emoji variation selector, so `❤️` draws as the
+//! interface font's black heart unless its run names an emoji family, and GPUI loads a family by name only when it has
+//! a glyph for `m`, which system emoji fonts lack. The app bundles Noto Color Emoji with that glyph as the family
+//! `Working Emoji` and names it on emoji itself (`docs/workarounds.md`). Elsewhere every function here leaves the text
+//! as it is, and the system's text stack picks the emoji font.
 
 use std::ops::Range;
 
 use gpui_kit::*;
 
 /// The bundled emoji font's family: Noto Color Emoji renamed by `scripts/emoji-font.sh`, so an installed font cannot
-/// shadow it, with a glyph for `m`, without which GPUI does not load a family by name.
+/// shadow it, with a glyph for `m`, which GPUI requires of a run's primary family.
 #[cfg(target_os = "linux")]
 const FAMILY: &str = "Working Emoji";
 

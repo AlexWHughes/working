@@ -19,9 +19,9 @@ feature-depth = 1
 # cargo-deny 0.20+: vulnerabilities always error; configure unmaintained/yanked/unsound.
 # Docs: https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html
 ignore = [
-  # gtk3-rs is archived and pins glib 0.18; the fix is in glib 0.20, which no GTK 3 binding uses. Drop this when
-  # wry moves to GTK 4.
-  { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 is pinned by gtk3-rs 0.18 through lb-wry and webkit2gtk on Linux; VariantStrIter is unused" },
+  # gpui-webview requires wry 0.57 and GTK 0.18. Drop this when it accepts wry 0.58, which uses GTK 0.19 and
+  # glib 0.22. The fix is in glib 0.20.
+  { id = "RUSTSEC-2024-0429", reason = "GTK 0.18 through wry and webkit2gtk pins glib 0.18.5 on Linux; VariantStrIter is unused" },
 ]
 yanked = "deny"
 unmaintained = "workspace"

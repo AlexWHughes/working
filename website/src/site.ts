@@ -1,5 +1,7 @@
 import cargo from "../../Cargo.toml";
 
+const { workspace } = cargo as { workspace: { package: { version: string } } };
+
 // Where the site is served. A path in the URL (GitHub Pages serves a project under /<repo>/) becomes the prefix of
 // every internal link.
 const origin = new URL(process.env.SITE_URL ?? "https://felipefdl.github.io/working/");
@@ -8,7 +10,7 @@ const base = origin.pathname.replace(/\/$/, "");
 export const site = {
   name: "Working",
   tagline: "Google Chat, Gmail, Calendar, and Meet in one desktop app",
-  version: cargo.workspace.package.version as string,
+  version: workspace.package.version,
   repo: "https://github.com/felipefdl/working",
   releases: "https://github.com/felipefdl/working/releases/latest",
   license: "https://github.com/felipefdl/working/blob/main/LICENSE.md",

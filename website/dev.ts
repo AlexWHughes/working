@@ -24,6 +24,7 @@ watch(join(import.meta.dir, "src"), { recursive: true }, () => {
 
 Bun.serve({
   port,
+  development: true,
   async fetch(request) {
     const { pathname } = new URL(request.url);
     const page = Bun.file(join(out, pathname.endsWith("/") ? `${pathname}index.html` : pathname));

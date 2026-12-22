@@ -5,7 +5,7 @@ Native desktop app for the signed-in Google account's Chat, Gmail, Calendar, and
 ## Quality bar
 
 - Gate: `just check`. Contract: [docs/rust-quality.md](docs/rust-quality.md). Machine config: `rustfmt.toml`, `clippy.toml`, `deny.toml`, `.cargo/config.toml`, root `[workspace.lints]`.
-- Edition 2024, MSRV 1.100.0. Do not weaken workspace lints or deny gates to land a change.
+- Edition 2024, MSRV 1.100.1. Do not weaken workspace lints or deny gates to land a change.
 - Mid-change: `just task <package>` or `just t '<nextest filter>'`. Completion claims still require `just check`.
 - The gate builds for the host only: a change to per-OS code also needs clippy and tests on that OS (on Windows, the cargo commands behind `just task`). CI (`.github/workflows/ci.yml`) covers the other OSes on push and pull request.
 
@@ -33,7 +33,7 @@ Native desktop app for the signed-in Google account's Chat, Gmail, Calendar, and
 - `keys.rs`: `secondary-` is Cmd on macOS, Ctrl elsewhere; `keys::text` prints a binding the way the OS writes it.
 - macOS only: `Working.app`, the call window (`call.rs`, with `call_audio.rs`, `call_camera.rs`, and `screen.rs`), the Permissions settings, named notification sounds, Dock reopen and the Hide / Window menus.
 - A call is `gchat-meet`, built for macOS alone: on Linux and Windows `call::open` (a module in `main.rs` there) hands every meeting to the default browser, and Settings hides the Built-in Google Meet switch.
-- Linux runs GPUI in X11 mode with WebKitGTK through wry. Emoji are drawn with a bundled Noto Color Emoji (`emoji_font.rs`, [docs/workarounds.md](docs/workarounds.md)) because cosmic-text and swash cannot draw COLRv1, Fedora's only color emoji font.
+- Linux runs GPUI in X11 mode with WebKitGTK through wry. Emoji are drawn with a bundled Noto Color Emoji (`emoji_font.rs`, [docs/workarounds.md](docs/workarounds.md)) because cosmic-text ignores the emoji variation selector and GPUI loads a named family only when it has a glyph for `m`, which system emoji fonts lack.
 - Linux AppImage desktop integration is opt-in, as the AppImage specification asks (`desktop_entry.rs`): never ask or write outside an AppImage, under the specification's opt-outs, or over an entry the app did not write.
 - Windows uses WebView2 through wry; `webview/windows.rs` gives it the app's data folder and matches the `http://<name>.localhost/` addresses WebView2 serves custom protocols at.
 

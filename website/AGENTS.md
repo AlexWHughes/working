@@ -4,7 +4,7 @@ The public site for Working: static HTML rendered at build time with Preact, on 
 
 `.github/workflows/website.yml` runs that gate and publishes `dist/` to GitHub Pages from `main`. CI uses the Bun version in `packageManager`.
 
-- Bun's built-ins do the work: `bun fmt`, `bun check`, `bun test`, `Bun.build` for the CSS, `Bun.Image` for the screenshots, `HTMLRewriter` in the tests. A new npm dependency needs a reason a built-in cannot meet.
+- Bun's built-ins do the work: `bun fmt`, `bun lint --type-aware`, `bun check`, `bun test`, `Bun.build` for the CSS, `Bun.Image` for the screenshots, `HTMLRewriter` in the tests. A new npm dependency needs a reason a built-in cannot meet.
 - The social card (`/og.jpg`) is `src/card.jpg`, drawn by `bun run card` with `Bun.WebView` and committed. Run it again when the tagline, the logo, or the Google Chat screenshot changes.
 - Pages ship no client JavaScript and no web fonts. The stylesheet is inlined into every page.
 - Every fact on a page comes from `README.md`, `docs/platforms.md`, or the code. When the app changes, change the page that says it. The version comes from the root `Cargo.toml`.

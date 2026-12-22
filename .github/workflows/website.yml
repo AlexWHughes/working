@@ -42,7 +42,7 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # Format, types, tests, then the build. Pages says where the site is served, custom domain included.
+      # Format, lint, types, tests, then the build. Pages says where the site is served, custom domain included.
       - run: bun run verify
         env:
           SITE_URL: ${{ steps.pages.outputs.base_url }}/

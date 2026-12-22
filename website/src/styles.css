@@ -2,19 +2,34 @@
    its own is the chat bubble's corner (--tail), on buttons, code, and the questions thread. */
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#ffffff, #0d0f14);
-  --raised: light-dark(#f2f4f7, #181b22);
-  --ink: light-dark(#101318, #e9ebef);
-  --muted: light-dark(#566070, #9aa3b2);
-  --line: light-dark(#e1e5ea, #272b35);
-  --mine: light-dark(#d9ebfc, #1a3048);
-  --accent: light-dark(#0a62bd, #6ab7f7);
+  --paper: #ffffff;
+  --raised: #f2f4f7;
+  --ink: #101318;
+  --muted: #566070;
+  --line: #e1e5ea;
+  --mine: #d9ebfc;
+  --accent: #0a62bd;
+  --shot-shadow: drop-shadow(0 1.5rem 2.5rem rgb(16 19 24 / 0.22));
   --round: 1.25rem;
   --tail: 0.3rem;
   --page: 70rem;
   --gutter: clamp(1.25rem, 4vw, 2.5rem);
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0d0f14;
+    --raised: #181b22;
+    --ink: #e9ebef;
+    --muted: #9aa3b2;
+    --line: #272b35;
+    --mine: #1a3048;
+    --accent: #6ab7f7;
+    --shot-shadow: drop-shadow(0 0 1px rgb(255 255 255 / 0.3))
+      drop-shadow(0 1.5rem 2.5rem rgb(0 0 0 / 0.6));
+  }
 }
 
 *,
@@ -248,8 +263,7 @@ main > *,
   display: block;
   width: 100%;
   height: auto;
-  filter: drop-shadow(0 0 1px light-dark(transparent, rgb(255 255 255 / 0.3)))
-    drop-shadow(0 1.5rem 2.5rem light-dark(rgb(16 19 24 / 0.22), rgb(0 0 0 / 0.6)));
+  filter: var(--shot-shadow);
 }
 
 .hero {

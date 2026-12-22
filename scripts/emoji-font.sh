@@ -4,8 +4,7 @@
 # googlefonts/noto-emoji release with two changes:
 #   - the family is "Working Emoji", so no installed font can shadow it;
 #   - `m` maps to its space glyph: GPUI on Linux loads a named family only when it has a glyph for `m`.
-# The PostScript name stays NotoColorEmoji: GPUI draws a font's color glyphs only under that name. The output is the
-# same on every run (no new timestamp), so an unchanged pin leaves the file unchanged.
+# The output is the same on every run (no new timestamp), so an unchanged pin leaves the file unchanged.
 #
 # Needs curl and uv (fontTools comes through it).
 set -euo pipefail
@@ -23,7 +22,7 @@ curl --fail --location --silent --show-error --output "$work/NotoColorEmoji.ttf"
 curl --fail --location --silent --show-error --output "$work/LICENSE" "$base/LICENSE"
 
 mkdir -p "$out"
-uv run --quiet --no-project --with fonttools==4.68.0 python - "$work" "$out" "$font_sha256" "$license_sha256" << 'EOF'
+uv run --quiet --no-project --with fonttools==4.69.1 python - "$work" "$out" "$font_sha256" "$license_sha256" << 'EOF'
 import hashlib
 import shutil
 import sys
@@ -39,8 +38,6 @@ for name, expected in (("NotoColorEmoji.ttf", font_sha256), ("LICENSE", license_
 
 family = "Working Emoji"
 font = TTFont(work / "NotoColorEmoji.ttf", recalcTimestamp=False)
-if font["name"].getDebugName(6) != "NotoColorEmoji":
-    sys.exit("the PostScript name is no longer NotoColorEmoji")
 for table in font["cmap"].tables:
     if table.isUnicode():
         table.cmap[ord("m")] = "space"
