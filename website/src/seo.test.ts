@@ -120,10 +120,13 @@ describe.each(rendered)("$page.path", ({ page, facts }) => {
 
   test("carries schema.org data that parses", () => {
     expect(facts.schema).toHaveLength(1);
-    const graph = JSON.parse(facts.schema[0] ?? "")["@graph"] as { "@type": string }[];
-    const types = graph.map((item) => item["@type"]);
-    expect(types).toContain("SoftwareApplication");
-    expect(types.includes("BreadcrumbList")).toBe(page.crumb !== undefined);
+    const schema = JSON.parse(facts.schema[0] ?? "") as {
+      "@graph": { "@type": string; softwareVersion?: string }[];
+    };
+    const graph = schema["@graph"];
+    const app = graph.find((item) => item["@type"] === "SoftwareApplication");
+    expect(app?.softwareVersion).toBeString();
+    expect(graph.some((item) => item["@type"] === "BreadcrumbList")).toBe(page.crumb !== undefined);
   });
 });
 

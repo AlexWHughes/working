@@ -25,7 +25,12 @@ allow-indexing-slicing-in-tests = true
 
 # Docs: crate-level rustdoc enforced via missing_docs = deny on public items.
 missing-docs-in-crate-items = true
-msrv = "1.100.0"
+msrv = "1.100.1"
+
+await-holding-invalid-types = [
+  { path = "tracing::span::Entered", reason = "Enter and exit a span on the same thread. Use Instrument on the future instead." },
+  { path = "tracing::span::EnteredSpan", reason = "Enter and exit a span on the same thread. Use Instrument on the future instead." },
+]
 
 disallowed-methods = [
   { path = "std::env::set_var", reason = "process-wide env mutation is racy; inject config instead" },

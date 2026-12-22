@@ -1,6 +1,10 @@
 import { join } from "node:path";
 
-const built = await Bun.build({ entrypoints: [join(import.meta.dir, "styles.css")], minify: true });
+const built = await Bun.build({
+  entrypoints: [join(import.meta.dir, "styles.css")],
+  cssTarget: ["chrome87", "edge88", "firefox78", "safari14"],
+  minify: true,
+});
 const [sheet] = built.outputs;
 if (!sheet) throw new Error("styles.css did not build");
 
