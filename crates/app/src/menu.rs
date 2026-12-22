@@ -773,7 +773,7 @@ fn row(item: &MenuItem, id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
     .hover(|s| s.bg(rgb(ROW_HOVER)))
     .when(open, |row| row.bg(rgb(ROW_HOVER)))
     .when_some(item.icon, |row, glyph| row.child(icon(glyph, 16., color)))
-    .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
+    .child(div().flex_1().min_w_0().truncate().child(emoji_font::text(item.label.clone())))
     .when(item.checked, |row| row.child(icon(Icon::Check, 16., ACCENT)))
     .when(!item.submenu.is_empty(), |row| row.child(icon(Icon::ChevronRight, 14., MUTED)))
 }

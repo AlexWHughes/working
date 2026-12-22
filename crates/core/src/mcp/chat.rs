@@ -218,8 +218,8 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
     that act on one message take; a top-level message's #id is also its thread (what send_message takes as \
     `thread`). Reactions show as {👍2 ❤️1}, with \"incl. you\" on the user's own. To go further back, pass the \
     `before` value given at the end of the previous answer. To see what surrounds a search result, pass its `around` \
-    value. To read only one thread, pass its `thread`. To find a word or topic, call search_messages instead of \
-    paging back.",
+    value. A thread preview can omit replies. Pass its `thread` to read the whole thread. To find a word or topic, \
+    call search_messages instead of paging back.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -227,7 +227,7 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
           "limit": { "type": "integer", "description": "About how many messages. Default 30, at most 100." },
           "before": { "type": "string", "description": "Read the messages before this point: the value a previous answer gave, or a local date or time such as 2026-11-01 or 2026-11-01T14:30." },
           "around": { "type": "string", "description": "Read the messages around this point: the value a search_messages result gave." },
-          "thread": { "type": "string", "description": "Read only this thread: the #id that ends its top-level message, or the thread recent_activity gives. Read the thread you are about to answer." }
+          "thread": { "type": "string", "description": "Read the whole thread: the #id of its top-level message or a reply, or the thread recent_activity gives. Read the thread you are about to answer." }
         },
         "required": ["conversation"],
         "additionalProperties": false
@@ -580,9 +580,21 @@ fn line(message: &Message, me: &str) -> String {
   out
 }
 
-/// Messages as text, oldest first, under a line for each day. `focus` gets `>>` in front.
-fn transcript<'a>(messages: impl IntoIterator<Item = &'a Arc<Message>>, me: &str, focus: Option<&str>) -> String {
+fn transcript<'a>(messages: impl IntoIterator<Item = &'a Arc<Message>>, me: &str) -> String {
   let mut out = String::new();
+  write_transcript(&mut out, messages, me, None, None);
+  out
+}
+
+/// Messages as text, oldest first, under a line for each day. `focus` gets `>>` in front. A conversation page
+/// records where each message ends so it can remember only the ones that fit in the answer.
+fn write_transcript<'a>(
+  out: &mut String,
+  messages: impl IntoIterator<Item = &'a Arc<Message>>,
+  me: &str,
+  focus: Option<&str>,
+  mut shown: Option<&mut Vec<(usize, &'a Arc<Message>)>>,
+) {
   let mut day = None;
   for message in messages {
     let date = local(message.time).date();
@@ -598,8 +610,17 @@ fn transcript<'a>(messages: impl IntoIterator<Item = &'a Arc<Message>>, me: &str
     }
     out.push_str(&line(message, me));
     out.push('\n');
+    if let Some(shown) = &mut shown {
+      shown.push((out.len(), message));
+    }
+    if message.missing_replies() > 0 {
+      let _ = writeln!(
+        out,
+        "    Thread preview: replies omitted. For the whole thread, call read_conversation with thread=\"{}\".",
+        message.topic()
+      );
+    }
   }
-  out
 }
 
 type Topic = (Micros, Vec<Arc<Message>>);
@@ -706,7 +727,9 @@ async fn inbox(engine: &Arc<Engine>, arguments: Value) -> Result<String, String>
     let (pool, count) = if new.is_empty() {
       (&messages, "marked unread, latest messages".to_string())
     } else {
-      let more = if new.len() == messages.len() && !page.reached_start {
+      let more = if (new.len() == messages.len() && !page.reached_start)
+        || messages.iter().any(|message| message.missing_replies() > 0)
+      {
         "+"
       } else {
         ""
@@ -723,7 +746,7 @@ async fn inbox(engine: &Arc<Engine>, arguments: Value) -> Result<String, String>
       out,
       "\n## {} — {count}{cut}\n{}",
       label(group),
-      transcript(tail.iter().copied(), &me, None)
+      transcript(tail.iter().copied(), &me)
     );
   }
   Ok(keep_end(out))
@@ -982,7 +1005,7 @@ async fn recent_activity(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
       "### {} — {} ({send})\n{}",
       label(entry.group),
       entry.why,
-      transcript(entry.messages.iter().copied(), &me, None)
+      transcript(entry.messages.iter().copied(), &me)
     );
   }
   if involved.len() > limit {
@@ -1112,9 +1135,8 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
   };
 
   reads.mark(&group.id);
-  let messages: Vec<&Arc<Message>> = topics.iter().flat_map(|(_, messages)| messages).collect();
-  reads.saw(&group.id, messages.iter().copied());
-  if messages.is_empty() {
+  let count = held(&topics);
+  if count == 0 {
     return Ok(format!(
       "{}: no messages{}.",
       label(&group),
@@ -1125,16 +1147,18 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
       }
     ));
   }
+  let messages = topics.iter().flat_map(|(_, messages)| messages);
   // The message asked for is the one written at that time, or the nearest to it.
   let focus = around
-    .and_then(|time| messages.iter().min_by_key(|message| (message.time - time).abs()))
+    .and_then(|time| messages.clone().min_by_key(|message| (message.time - time).abs()))
     .map(|message| message.id.as_str());
-  let mut out = format!("{}. {} messages, oldest first. {}", label(&group), messages.len(), now_line());
+  let mut out = format!("{}. {count} messages shown, oldest first. {}", label(&group), now_line());
   if focus.is_some() {
     out.push_str(" >> marks the message asked for.");
   }
   out.push('\n');
-  out.push_str(&transcript(messages.iter().copied(), &me, focus));
+  let mut shown = Vec::with_capacity(count);
+  write_transcript(&mut out, messages, &me, focus, Some(&mut shown));
   match topics.first() {
     Some((oldest, _)) if !reached_start => {
       let _ = writeln!(out, "Older messages: call read_conversation with before=\"{oldest}\".");
@@ -1147,7 +1171,23 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
       "Newer messages: call read_conversation with around=\"{newest}\", or without `around` for the latest."
     );
   }
-  Ok(keep_end(out))
+  Ok(finish_page(out, reads, &group.id, shown))
+}
+
+fn finish_page(out: String, reads: &Reads, group: &GroupId, shown: Vec<(usize, &Arc<Message>)>) -> String {
+  let bytes = out.len();
+  let answer = keep_end(out);
+  // When clipped, the first line is keep_end's notice. A message's id ends its last line.
+  let cut = if bytes > MAX_ANSWER {
+    bytes - answer.split_once('\n').map_or(0, |(_, kept)| kept.len())
+  } else {
+    0
+  };
+  reads.saw(
+    group,
+    shown.into_iter().filter_map(|(end, message)| (end > cut).then_some(message)),
+  );
+  answer
 }
 
 /// One thread of a conversation, found among its latest pages: by its id, or the id of a message in it.
@@ -1158,20 +1198,37 @@ async fn read_thread(
   thread: &str,
   me: &str,
 ) -> Result<String, String> {
-  let in_thread = |messages: &Vec<Arc<Message>>| {
-    messages.first().is_some_and(|first| first.topic() == thread) || messages.iter().any(|message| message.id == thread)
-  };
+  let known = find_message(engine, reads, &group.id, thread);
+  let reference = known.as_deref().map_or(thread, Message::topic);
   let mut page = engine.topics(&group.id, Page::Latest).await.map_err(offline)?;
   // The thread is usually recent: look a few pages back at most.
   for _ in 0..4 {
-    if let Some((_, messages)) = page.topics.iter().find(|(_, messages)| in_thread(messages)) {
+    for (_, preview) in &page.topics {
+      let Some(first) = preview.first() else {
+        continue;
+      };
+      let topic = first.topic();
+      if topic != reference && !preview.iter().any(|message| message.id == thread) {
+        continue;
+      }
+      let missing = first.missing_replies();
+      let full;
+      let messages = if missing == 0 {
+        preview
+      } else {
+        full = engine
+          .thread_messages(&group.id, topic, preview.len() + missing)
+          .await
+          .map_err(offline)?;
+        &full
+      };
       reads.saw(&group.id, messages);
       return Ok(format!(
-        "{}, thread #{thread}. {} messages, oldest first. {}\n{}",
+        "{}, thread #{topic}. {} messages, oldest first. {}\n{}",
         label(group),
         messages.len(),
         now_line(),
-        transcript(messages.iter(), me, None)
+        transcript(messages, me)
       ));
     }
     let Some(oldest) = page.topics.first().map(|(time, _)| *time).filter(|_| !page.reached_start) else {
@@ -1387,11 +1444,12 @@ pub(super) fn mentions(text: &str, kind: GroupKind, members: &[User]) -> Vec<Chi
 #[cfg(test)]
 mod tests {
   use super::{
-    InboxArgs, MINUTE, Reads, SendArgs, ago, id_text, involvement, keep_newest, keep_oldest, line, list, mentions,
-    parse, parse_id,
+    InboxArgs, MINUTE, Reads, SendArgs, ago, finish_page, id_text, involvement, keep_newest, keep_oldest, line, list,
+    mentions, parse, parse_id, transcript, write_transcript,
   };
   use crate::model::{
-    ChipKind, Group, GroupId, GroupKind, Message, Micros, Notify, Placement, Reaction, Span, SpanKind, User,
+    ChipKind, Group, GroupId, GroupKind, Message, Micros, Notify, Placement, Reaction, Span, SpanKind, ThreadSummary,
+    User,
   };
   use serde_json::json;
   use std::sync::Arc;
@@ -1403,6 +1461,7 @@ mod tests {
           id: format!("{time}-{i}"),
           topic_id: format!("{time}"),
           reply: i > 0,
+          thread_summary: None,
           group: GroupId::Dm("g".into()),
           sender_id: "u".into(),
           sender_name: "U".into(),
@@ -1443,6 +1502,7 @@ mod tests {
       last_read_time: NOW,
       unread: false,
       mentioned: false,
+      unread_kinds: crate::model::UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,
@@ -1650,6 +1710,38 @@ mod tests {
     let args: InboxArgs = parse(json!({ "limit": "3", "include_quiet": "true" })).unwrap();
     assert_eq!(args.limit, Some(3));
     assert!(args.include_quiet);
+  }
+
+  #[test]
+  fn only_a_partial_thread_points_to_the_full_read_by_topic() {
+    let mut first = said("m1", "m1", "jp", 10);
+    first.topic_id = "topic".into();
+    first.thread_summary = Some(Box::new(ThreadSummary { missing: 20, unread: 0, latest: NOW }));
+    let (_, mut messages) = thread(vec![first, said("r40", "topic", ME, 0)]);
+    let preview = transcript(&messages, ME);
+    assert!(preview.contains(" #topic\n"));
+    assert!(preview.contains("read_conversation with thread=\"topic\""));
+    assert!(preview.ends_with(" #r40\n"));
+    Arc::make_mut(&mut messages[0]).thread_summary.as_mut().unwrap().missing = 0;
+    assert!(!transcript(&messages, ME).contains("thread=\""));
+  }
+
+  #[test]
+  fn a_page_only_remembers_messages_whose_ids_fit_in_the_answer() {
+    let reads = Reads::default();
+    let (_, mut messages) = topic(NOW, 30);
+    for message in &mut messages {
+      Arc::make_mut(message).text = "a".repeat(2000);
+    }
+    let mut out = String::new();
+    let mut shown = Vec::new();
+    write_transcript(&mut out, &messages, ME, None, Some(&mut shown));
+    let group = &messages[0].group;
+    let answer = finish_page(out, &reads, group, shown);
+    assert!(reads.seen(group, &messages[0].id).is_none());
+    let last = &messages.last().unwrap().id;
+    assert!(answer.ends_with(&format!(" #{last}\n")));
+    assert!(reads.seen(group, last).is_some());
   }
 
   #[test]

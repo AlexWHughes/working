@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::image::{BEANS, HERO_DARK, HERO_LIGHT, Photo, RAMEN};
 use crate::model::{
   Attachment, AttachmentKind, Card, CardAction, CardButton, CardLine, CardSection, Group, GroupId, GroupKind, Message,
-  Micros, Notify, Placement, Quote, Reaction, SlashCommand, Snippet, Span, SpanKind, User,
+  Micros, Notify, Placement, Quote, Reaction, SlashCommand, Snippet, Span, SpanKind, UnreadKinds, User,
 };
 
 const MINUTE: Micros = 60 * 1_000_000;
@@ -292,6 +292,7 @@ pub fn message(group: &GroupId, id: &str, topic: &str, sender: &User, time: Micr
     id: id.into(),
     topic_id: topic.into(),
     reply: !topic.is_empty() && id != topic,
+    thread_summary: None,
     group: group.clone(),
     sender_id: sender.id.clone(),
     sender_name: sender.name.clone(),
@@ -366,6 +367,24 @@ impl Chat {
   }
 }
 
+/// Settles what the unread messages of `group` are from `messages`, all it has. The demo user follows the threads they
+/// wrote in.
+pub fn settle_unread(group: &mut Group, messages: &[Arc<Message>]) {
+  group.mentioned = false;
+  group.unread_kinds = UnreadKinds::default();
+  if !group.unread {
+    return;
+  }
+  let read = group.last_read_time;
+  for message in messages.iter().filter(|message| message.time > read && message.sender_id != ME) {
+    group.note_unread(message, ME);
+    group.unread_kinds.followed |= message.reply
+      && messages
+        .iter()
+        .any(|other| other.sender_id == ME && other.topic() == message.topic());
+  }
+}
+
 struct Builder {
   now: Micros,
   users: HashMap<String, User>,
@@ -399,12 +418,7 @@ impl Builder {
       .copied();
     group.unread = first_unread.is_some();
     group.last_read_time = first_unread.map_or(self.now, |time| time - 1);
-    let read = group.last_read_time;
-    group.mentioned = group.unread
-      && messages
-        .iter()
-        .filter(|message| message.time > read)
-        .any(|message| message.sender_id != ME && message.mentions(ME));
+    settle_unread(&mut group, &messages);
     self
       .world
       .members
@@ -432,6 +446,7 @@ impl Builder {
       last_read_time: 0,
       unread: false,
       mentioned: false,
+      unread_kinds: UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,
@@ -851,6 +866,7 @@ mod tests {
   use std::collections::HashSet;
 
   use super::{BUILD_BOT, ME, world};
+  use crate::model::UnreadKinds;
 
   #[test]
   fn the_seed_has_a_mentioned_space_and_a_muted_unread_one() {
@@ -858,6 +874,12 @@ mod tests {
     let named = |name: &str| world.groups.iter().find(|group| group.name == name).expect(name);
     let launch = named("Product launch");
     assert!(launch.unread && launch.mentioned, "its unread tail holds an @all");
+    let tail = UnreadKinds {
+      direct: false,
+      main: true,
+      followed: true,
+    };
+    assert_eq!(launch.unread_kinds, tail, "with a reply in a thread the user wrote in");
     let release = named("Release train");
     assert!(release.muted && release.unread && !release.mentioned);
     assert!(world.groups.iter().all(|group| group.unread || !group.mentioned));

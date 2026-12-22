@@ -409,6 +409,7 @@ impl RootView {
     let emoji = cx.new(|cx| EmojiPicker::new(window, cx));
     let composer = cx.new(|cx| StatusComposer::new(core.clone(), window, cx));
     cx.set_global(ViewerHandle(viewer.clone()));
+    crate::voice::init(&store, cx);
     cx.set_global(MenuHandle(menu.clone()));
     cx.set_global(TextPanelHandle(text_panel.clone()));
     cx.set_global(ForwardHandle(forward.clone()));
@@ -1732,6 +1733,16 @@ impl Render for RootView {
       .font_family(theme::sans())
       .key_context(context)
       .track_focus(&self.focus)
+      // Modifier events follow keyboard focus, which is usually in the composer, not the cached sidebar.
+      .when(self.layout == Layout::GoogleChat, |root| {
+        let sidebar = self.sidebar.entity_id();
+        let held = window.modifiers().secondary(cx);
+        root.on_modifiers_changed(move |event, _, cx| {
+          if event.modifiers.secondary(cx) != held {
+            cx.notify(sidebar);
+          }
+        })
+      })
       .on_action(cx.listener(|this, _: &Escape, window, cx| this.on_escape(window, cx)))
       .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
         this.drag_column(event, cx);

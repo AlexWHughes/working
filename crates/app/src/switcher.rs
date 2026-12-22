@@ -9,6 +9,7 @@ use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::emoji_font;
 use crate::store::{Conv, Store, listed};
 use crate::theme::{BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
 use crate::ui::group_avatar;
@@ -128,7 +129,7 @@ impl Render for Switcher {
               .text_size(FONT_LG)
               .text_color(rgb(TEXT))
               .when(conv.g.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
-              .child(conv.name.clone()),
+              .child(emoji_font::text(conv.name.clone())),
           ),
       );
     }

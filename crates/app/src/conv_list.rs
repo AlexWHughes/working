@@ -13,6 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gchat_core::{Group, GroupId, GroupKind, SearchHit, Shortcut};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -391,7 +392,7 @@ impl ConvList {
       .text_size(FONT_MD)
       .when(selected, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!selected, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
-      .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+      .tooltip(name_tip(name))
       .on_click(move |_, window, cx| {
         let group = opened.clone();
         handle.update(cx, |s, cx| s.open(group, window, cx));
@@ -593,7 +594,7 @@ impl ConvList {
       .text_size(FONT_SM)
       .text_color(rgb(MUTED))
       .hover(|s| s.bg(rgb(ROW_HOVER)))
-      .child(div().min_w_0().truncate().child(current))
+      .child(div().min_w_0().truncate().child(emoji_font::text(current)))
       .child(icon(Icon::ChevronDown, 12., MUTED))
       .child(
         canvas(move |at, _, _| laid_out.set(at), |_, (), _, _| {})
@@ -660,7 +661,7 @@ impl ConvList {
           .truncate()
           .text_size(FONT_TITLE)
           .text_color(rgb(TEXT))
-          .child(pane_title(&store.pane).to_string()),
+          .child(emoji_font::text(pane_title(&store.pane).to_string())),
       )
       .when(!matches!(store.pane, Pane::Shortcut(_)), |header| {
         if narrow {
@@ -763,6 +764,15 @@ pub fn key_hint(place: &Place, cx: &App) -> Option<Div> {
 /// A tooltip naming a button.
 pub fn hint(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
   move |window, cx| Tooltip::new(text).build(window, cx)
+}
+
+/// A tooltip with a name people gave something: a conversation, a section.
+pub fn name_tip(name: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+  let name = name.into();
+  move |window, cx| {
+    let name = name.clone();
+    Tooltip::element(move |_, _| emoji_font::text(name.clone())).build(window, cx)
+  }
 }
 
 /// The loaded messages of the Mentions or Starred pane; `None` until the core answers.
@@ -956,6 +966,7 @@ impl Render for ConvList {
         .into_any_element()
     } else {
       div()
+        .relative()
         .flex_1()
         .min_h_0()
         .child(
@@ -967,6 +978,7 @@ impl Render for ConvList {
           .track_scroll(&self.scroll)
           .size_full(),
         )
+        .vertical_scrollbar(&self.scroll)
         .into_any_element()
     };
     v_flex()

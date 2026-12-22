@@ -48,7 +48,7 @@
 - Hidden and blocked groups stay in `Event::World` with their flag. They never count as unread, never notify, and are left out of MCP and history prefetch.
 - `Event::ReadReceipts` is sent again on every `Open` or `Jump` (the app keeps only the open conversation's). Stream events merge; a person's time never moves back.
 - `Group::threads` is `inline_threading_enabled`; it is false on some flat spaces, where Chat offers no threads.
-- `Group::mentioned` has no wire signal: the engine derives it in `engine::settle_mention`. The Mentions search never returns @all, so an @all shows only through history.
+- `Group::mentioned` comes from messages and the Mentions search. The search never returns @all, so check the list's last message and the held history for broadcasts.
 - A space with no `space_permissions` lets every member add, edit, and toggle history. That is inferred, not checked against Google.
 - A forward needs a held message and goes out only as a new message, never a thread reply.
 

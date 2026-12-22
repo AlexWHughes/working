@@ -124,6 +124,7 @@ mod ui;
 mod updater;
 mod util;
 mod viewer;
+mod voice;
 mod webview;
 mod welcome;
 

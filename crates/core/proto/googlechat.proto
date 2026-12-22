@@ -1906,6 +1906,16 @@ message ListTopicsRequest {
 	//optional DYNProtoListTopicsRequest_SortOption sort_option = 11;
 }
 
+message ListMessagesRequest {
+	optional RequestHeader request_header = 100;
+	optional MessageParentId parent_id = 1;
+	optional int32 page_size = 2;
+}
+
+message ListMessagesResponse {
+	repeated Message messages = 1;
+}
+
 message ListMembersRequest {
 	optional RequestHeader request_header = 100;
 	optional SpaceId space_id = 1;

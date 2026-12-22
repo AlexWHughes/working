@@ -179,6 +179,7 @@ fn main() {
           core.send(Command::Jump {
             group: hit.group.clone(),
             message_id: hit.message_id.clone(),
+            topic_id: Some(hit.topic_id.clone()),
             time: hit.time,
           });
         }

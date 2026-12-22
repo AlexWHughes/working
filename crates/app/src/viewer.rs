@@ -1,5 +1,5 @@
 //! In-app media viewer: a full-window modal for images (zoom, pan, context menu) and for files, which are
-//! downloaded to the scratch folder and shown in an embedded web view (video, audio, PDF, text) or as an info card.
+//! downloaded to the scratch folder and shown in an embedded web view (video, PDF, text) or as an info card.
 
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
@@ -90,6 +90,11 @@ pub fn file_icon(att: &Attachment) -> Icon {
   }
 }
 
+/// Whether the attachment is a sound: a recording or a song, by its type or its name's ending.
+pub fn is_audio(att: &Attachment) -> bool {
+  classify(att) == Class::Audio
+}
+
 /// Whether the attachment is a video (shown as a poster tile with a play button).
 pub fn is_video(att: &Attachment) -> bool {
   classify(att) == Class::Video
@@ -119,6 +124,22 @@ pub fn image_menu(core: &Core, att: &Attachment, at: Point<Pixels>, window: &mut
   menu::show(at, items, window, cx);
 }
 
+/// Keep the file actions available beside the inline audio player, even for an unsupported codec.
+pub fn audio_menu(core: &Core, att: &Attachment, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+  let (save_core, save_att) = (core.clone(), att.clone());
+  let (system_core, system_att) = (core.clone(), att.clone());
+  let url = att.url.clone();
+  let items = vec![
+    MenuItem::new("Save As…", move |_, cx| save_attachment(&save_core, &save_att, cx)),
+    MenuItem::new("Open in Default App", move |_, cx| {
+      crate::voice::stop(cx);
+      open_in_system(&system_core, &system_att, cx);
+    }),
+    MenuItem::new("Open in Browser", move |_, cx| cx.open_url(&url)),
+  ];
+  menu::show(at, items, window, cx);
+}
+
 // Shared actions.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,10 +163,12 @@ fn classify(att: &Attachment) -> Class {
     Class::Image
   } else if att.kind == AttachmentKind::Video
     || mime.starts_with("video/")
-    || matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm")
+    // A recording can share its container with video (`voice.webm`, `audio/webm`): its type says which it is.
+    || (!mime.starts_with("audio/") && matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm"))
   {
     Class::Video
-  } else if mime.starts_with("audio/") || matches!(ext.as_str(), "mp3" | "m4a" | "wav" | "aac" | "ogg" | "oga" | "flac")
+  } else if mime.starts_with("audio/")
+    || matches!(ext.as_str(), "mp3" | "m4a" | "wav" | "aac" | "ogg" | "oga" | "opus" | "flac")
   {
     Class::Audio
   } else if matches!(
@@ -168,8 +191,8 @@ fn previews_drive(att: &Attachment) -> bool {
 }
 
 /// Content type served to the web view, which the class decides, never the attachment alone: a document is a
-/// PDF or plain text, so a file that calls itself HTML is shown as its text and runs nothing; a video or a sound
-/// keeps its own media type, else the one of its extension.
+/// PDF or plain text, so a file that calls itself HTML is shown as its text and runs nothing; a video keeps
+/// its media type, else the one of its extension.
 fn content_type(att: &Attachment, class: Class) -> String {
   let mime = att.mime.to_ascii_lowercase();
   let ext = extension(&att.name);
@@ -182,19 +205,13 @@ fn content_type(att: &Attachment, class: Class) -> String {
     }
     .to_string();
   }
-  if mime.starts_with("video/") || mime.starts_with("audio/") {
+  if mime.starts_with("video/") {
     return mime;
   }
   match ext.as_str() {
     "mp4" | "m4v" => "video/mp4",
     "mov" => "video/quicktime",
     "webm" => "video/webm",
-    "mp3" => "audio/mpeg",
-    "m4a" => "audio/mp4",
-    "aac" => "audio/aac",
-    "wav" => "audio/wav",
-    "ogg" | "oga" => "audio/ogg",
-    "flac" => "audio/flac",
     _ => "application/octet-stream",
   }
   .to_string()
@@ -375,20 +392,11 @@ fn temp_file(att: &Attachment, bytes: &[u8]) -> std::io::Result<PathBuf> {
   Ok(path)
 }
 
-const fn media_page(class: Class) -> &'static str {
-  match class {
-    Class::Audio => concat!(
-      "<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#1e1f20;display:flex;",
-      "align-items:center;justify-content:center}audio{width:min(560px,90%)}</style>",
-      "<audio controls autoplay src=\"/media\"></audio>"
-    ),
-    _ => concat!(
-      "<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}",
-      "video{width:100%;height:100%;object-fit:contain;background:#000;outline:none}</style>",
-      "<video controls autoplay playsinline src=\"/media\"></video>"
-    ),
-  }
-}
+const VIDEO_PAGE: &str = concat!(
+  "<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}",
+  "video{width:100%;height:100%;object-fit:contain;background:#000;outline:none}</style>",
+  "<video controls autoplay playsinline src=\"/media\"></video>"
+);
 
 fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
   let (from, to) = header.strip_prefix("bytes=")?.split_once('-')?;
@@ -544,6 +552,9 @@ impl Viewer {
   }
 
   pub fn open(&mut self, att: Attachment, window: &mut Window, cx: &mut Context<Self>) {
+    if is_video(&att) {
+      crate::voice::stop(cx);
+    }
     if self.state.is_none() {
       self.previous_focus = window.focused(cx);
     }
@@ -581,7 +592,11 @@ impl Viewer {
       Body::Image(ImageView { full: Some(full), .. }) => cx.drop_image(full.clone(), Some(window)),
       Body::File(FileState::Preview { web: Some(web), .. }) => {
         let raw = web.read(cx).raw();
-        raw.evaluate_script("document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.removeAttribute('src');m.load();});").ok();
+        raw
+          .evaluate_script(
+            "document.querySelectorAll('video').forEach(function(m){m.pause();m.removeAttribute('src');m.load();});",
+          )
+          .ok();
         raw.load_url("about:blank").ok();
       },
       _ => {},
@@ -718,7 +733,7 @@ impl Viewer {
       Ok((path, len)) => {
         open.temp = Some(path.clone());
         match classify(&open.att) {
-          Class::Other => FileState::Info { len },
+          Class::Other | Class::Audio => FileState::Info { len },
           class => self.preview(&path, len, class, window, cx),
         }
       },
@@ -736,10 +751,7 @@ impl Viewer {
       return FileState::Info { len };
     };
     let generation = open.generation;
-    let page = match class {
-      Class::Video | Class::Audio => Some(media_page(class)),
-      _ => None,
-    };
+    let page = (class == Class::Video).then_some(VIDEO_PAGE);
     let url = if page.is_some() {
       "media://localhost/index.html"
     } else {
@@ -1342,6 +1354,17 @@ mod tests {
     assert_eq!(classify(&att(AttachmentKind::Image, "x.bin", "")), Class::Image);
     assert_eq!(classify(&att(AttachmentKind::File, "clip.mp4", "")), Class::Video);
     assert_eq!(classify(&att(AttachmentKind::File, "song.mp3", "audio/mpeg")), Class::Audio);
+    assert_eq!(classify(&att(AttachmentKind::File, "Voice.M4A", "")), Class::Audio);
+    assert_eq!(
+      classify(&att(AttachmentKind::File, "Voice.m4a", "application/octet-stream")),
+      Class::Audio
+    );
+    assert_eq!(classify(&att(AttachmentKind::File, "recording", "Audio/MP4")), Class::Audio);
+    // A container that holds either: the type decides, and without one it is a video.
+    assert_eq!(classify(&att(AttachmentKind::File, "voice.webm", "audio/webm")), Class::Audio);
+    assert_eq!(classify(&att(AttachmentKind::File, "voice.mp4", "audio/mp4")), Class::Audio);
+    assert_eq!(classify(&att(AttachmentKind::File, "clip.webm", "")), Class::Video);
+    assert_eq!(classify(&att(AttachmentKind::File, "clip.webm", "video/webm")), Class::Video);
     assert_eq!(classify(&att(AttachmentKind::File, "doc.pdf", "")), Class::Document);
     assert_eq!(classify(&att(AttachmentKind::File, "notes.docx", "")), Class::Other);
     assert_eq!(extension("Photo.PNG"), "png");
@@ -1362,7 +1385,7 @@ mod tests {
     assert_eq!(served("scan", "application/pdf"), "application/pdf");
     // Media keeps a media type only.
     assert_eq!(served("clip.mp4", "text/html"), "video/mp4");
-    assert_eq!(served("song.ogg", "audio/ogg"), "audio/ogg");
+    assert_eq!(served("clip.webm", "video/webm"), "video/webm");
   }
 
   #[test]

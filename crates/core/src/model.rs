@@ -127,6 +127,9 @@ pub struct Group {
   /// seen: the stream, and the histories it holds. Never true while the conversation is read.
   #[serde(default)]
   pub mentioned: bool,
+  /// What the unread messages are, for clients that mark a conversation by its notification setting.
+  #[serde(default)]
+  pub unread_kinds: UnreadKinds,
   /// Pinned in the sidebar.
   pub pinned: bool,
   /// Notifications muted.
@@ -152,6 +155,28 @@ pub struct Group {
   /// and app chat seen live, and on most spaces but not all.
   #[serde(default)]
   pub threads: bool,
+}
+
+impl Group {
+  /// Notes what an unread message from someone else brings for `me`. Whether a reply is in a followed thread is not
+  /// the message's to tell.
+  pub(crate) fn note_unread(&mut self, message: &Message, me: &str) {
+    self.mentioned |= message.mentions(me);
+    self.unread_kinds.direct |= message.mentions_by_name(me);
+    self.unread_kinds.main |= !message.reply && !message.system;
+  }
+}
+
+/// What is known of the unread messages from other people, all false while the conversation is read. A mention with
+/// @all alone is `Group::mentioned` without `direct`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadKinds {
+  /// One mentions the signed-in user by name.
+  pub direct: bool,
+  /// One is in the main conversation, not a reply in a thread.
+  pub main: bool,
+  /// One is a reply in a thread the user follows.
+  pub followed: bool,
 }
 
 /// A conversation's notification setting in Google Chat.
@@ -640,6 +665,17 @@ impl Card {
   }
 }
 
+/// Counts for a thread at the time Chat returned its newest replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+  /// Replies omitted between the starter and the first reply in the preview.
+  pub missing: usize,
+  /// Unread replies, independently of the conversation's read time.
+  pub unread: usize,
+  /// Send time of the last reply covered by these counts.
+  pub latest: Micros,
+}
+
 /// One Chat message, already resolved for the UI.
 #[allow(
   clippy::struct_excessive_bools,
@@ -654,6 +690,9 @@ pub struct Message {
   pub topic_id: String,
   /// True for a reply inside a thread, false for the message that started the topic.
   pub reply: bool,
+  /// Chat's counts, only on the message that started a thread.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub thread_summary: Option<Box<ThreadSummary>>,
   /// Conversation this belongs to.
   pub group: GroupId,
   /// Sender user id.
@@ -701,6 +740,11 @@ impl Message {
   /// True for a reply inside a thread: it follows the message that started the topic.
   pub const fn is_thread_reply(&self) -> bool {
     self.reply
+  }
+
+  /// How many older replies have yet to load for this starter.
+  pub fn missing_replies(&self) -> usize {
+    self.thread_summary.as_ref().map_or(0, |summary| summary.missing)
   }
 
   /// The topic this belongs to. A message still going out to the main conversation has no topic id yet and stands
@@ -751,6 +795,15 @@ impl Message {
         | SpanKind::ListItem
         | SpanKind::CustomEmoji { .. } => false,
       })
+  }
+
+  /// Whether the message mentions `me` (a user id) by name. Never for an empty `me`.
+  pub fn mentions_by_name(&self, me: &str) -> bool {
+    !me.is_empty()
+      && self
+        .spans
+        .iter()
+        .any(|span| matches!(&span.kind, SpanKind::Mention(user) if user == me))
   }
 }
 
@@ -1632,6 +1685,13 @@ pub enum Command {
   LoadOlder(GroupId),
   /// Fetch the page after the newest message held, when `History::reached_end` is false.
   LoadNewer(GroupId),
+  /// Fill the gap between a thread starter and its newest replies, then publish the updated history.
+  LoadThread {
+    /// Conversation containing the thread.
+    group: GroupId,
+    /// Topic id, which can differ from the starter's message id.
+    topic: String,
+  },
   /// Search messages, in one conversation or with `group` `None` in every one. Answers `SearchResults`.
   Search {
     /// Words to find.
@@ -1654,6 +1714,8 @@ pub enum Command {
     group: GroupId,
     /// Message to focus.
     message_id: String,
+    /// A search result's topic, so a reply outside the preview can be loaded before focusing it.
+    topic_id: Option<String>,
     /// Sort time of that message.
     time: Micros,
   },
@@ -2005,13 +2067,14 @@ pub enum Command {
 
 #[cfg(test)]
 mod tests {
-  use super::{GroupId, Message, MyStatus, Reaction, toggle_reaction};
+  use super::{Group, GroupId, Message, MyStatus, Reaction, UnreadKinds, toggle_reaction};
 
   fn message(id: &str, topic: &str) -> Message {
     Message {
       id: id.into(),
       topic_id: topic.into(),
       reply: false,
+      thread_summary: None,
       group: GroupId::Dm("g".into()),
       sender_id: "u".into(),
       sender_name: "U".into(),
@@ -2036,6 +2099,18 @@ mod tests {
   fn group_id_key_is_a_file_name() {
     assert_eq!(GroupId::Dm("abc".into()).key(), "dm_abc");
     assert_eq!(GroupId::Space("xyz".into()).key(), "space_xyz");
+  }
+
+  #[test]
+  fn a_conversation_cached_before_unread_kinds_still_reads() {
+    let cached = serde_json::json!({
+      "id": { "Space": "AAAA1" }, "kind": "Space", "name": "Design reviews", "avatar_url": null, "emoji": null,
+      "member_ids": [], "sort_time": 2, "last_read_time": 1, "unread": true, "mentioned": true, "pinned": false,
+      "muted": false, "snippet": null,
+    });
+    let group: Group = serde_json::from_value(cached).expect("an older cache reads");
+    assert!(group.unread && group.mentioned);
+    assert_eq!(group.unread_kinds, UnreadKinds::default());
   }
 
   #[test]

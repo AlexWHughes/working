@@ -9,7 +9,7 @@ members = ["crates/core", "crates/meet", "crates/app"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.100.1"
-version = "0.28.0"
+version = "0.29.0"
 description = "Native Google Chat client for macOS, Linux, and Windows"
 license = "MIT"
 repository = "https://github.com/felipefdl/working"
@@ -56,12 +56,15 @@ prost-build = "0.14"
 pulldown-cmark = { version = "0.13", default-features = false }
 rand = "0.10"
 regex = "1"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 rtc = "0.21.5"
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
 soup3 = "0.5"
+symphonia = { version = "0.6.1", features = ["aac", "alac", "isomp4", "mp3"] }
+symphonia-adapter-libopus = "0.3"
 tempfile = "3.27"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 tracing = "0.1"
@@ -79,6 +82,7 @@ winresource = { version = "0.1.34", default-features = false }
 wreq = { version = "0.16", default-features = false, features = ["tokio-rt", "cookies", "gzip", "brotli", "deflate", "zstd", "query"] }
 wreq-util = "0.2"
 wry = "0.57.3"
+wsola = "0.3"
 x11rb = { version = "0.14", features = ["screensaver"] }
 zbus = { version = "6.3", default-features = false, features = ["default-rt"] }
 

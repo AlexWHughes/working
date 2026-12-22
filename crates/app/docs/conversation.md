@@ -3,6 +3,9 @@
 ## Threads
 
 - A thread opens beside the conversation or as a pop-up (`Settings::thread_view`).
+- The main list orders starters by creation time. A reply changes the footer, not the starter's position.
+- The footer and the thread divider count all replies, including older ones outside the preview. Opening a partial thread asks for the full history once and keeps the preview visible. If it fails, reopen the thread to try again.
+- When earlier messages arrive, each list keeps its place by message id.
 - The window root draws the pop-up (`RootView::thread_popup`) so it centers on the window and sits under menus and pickers.
 - `ConversationView::keyed` puts the composers' keys on the pop-up, since it is outside the conversation's element.
 - Modals that follow the window's size use `conversation::modal_size`.
@@ -74,7 +77,8 @@ Geometry (the list measures a row once, so receipts take no part in row layout):
 ## New replies and the "N new" pill
 
 - A thread starter's footer says how many replies are new (`3 replies · 2 new`, `ThreadInfo::new`, `receipt_logic::new_replies`).
-- New = someone else's, sent after the latest of: the conversation's own time (`read_at_open`, else `caught_up`: the open or the user's last send), the last time the thread panel was on screen (`threads_seen`), the user's own newest reply there. The thread whose panel is open counts none.
+- Google's unread reply count survives opening the conversation. Replies received after that count add to it. Without a count, replies from others since the conversation's read time count as new.
+- Opening a thread clears its count. Local reads and the user's own replies keep earlier replies from counting again.
 - A message of someone else arriving at the end while the main list is scrolled up (`MessageList::at_end`, asked before the rows change) counts in `LoadState::unseen`; the pill says `N new messages`.
 - A click goes to the end; reaching the end or sending clears it.
 - The pill is also Jump to latest around a search hit; it lies over the list so it moves neither list nor composer.
@@ -87,6 +91,7 @@ Geometry (the list measures a row once, so receipts take no part in row layout):
 ## Scroll handler and hover toolbar
 
 - `check_scroll` (deferred from the scroll handler) reads `MessageList::at_top` / `at_end` and asks for older history at the top, newer history at the end of a window around a search hit, and clears the pill at the end.
+- The main list and thread panel give the scrollbar the same virtual list that draws the messages. Until a row is measured, it counts as one short message. A thumb drag pages on release so that older rows don't move the target during the drag.
 - A message's hover toolbar follows the row under the pointer: a row reports `Act::Hover` / `Act::Unhover`.
 - `Act::Unhover` also fires when the list scrolls a row from under a still pointer; GPUI reports that once the scroll rests.
 - The toolbar goes unless the pointer went onto the toolbar or onto another message.

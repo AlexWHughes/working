@@ -665,8 +665,9 @@ pub struct Store {
   pub pane: Pane,
   /// Every Rail entry: All, Mentions, Starred, the user's own sections, each kind the account has, then Meetings.
   pub tabs: Vec<Tab>,
-  /// How many conversations of each sidebar section show as unread (`shows_unread`), for the sections in `all`.
-  section_unread: HashMap<Section, usize>,
+  /// How many conversations of each sidebar section carry a mark in the Google Chat layout (`notified_mark`), for the
+  /// sections in `all`.
+  section_notified: HashMap<Section, usize>,
   /// The Google Chat layout's sidebar: each section's pinned conversations, then the others in the section's order
   /// with the muted ones last (`section_order`). Built only while that layout is on.
   pub sidebar: Vec<SidebarItem>,
@@ -763,7 +764,7 @@ impl Store {
       list: Listing::default(),
       pane: Pane::All,
       tabs: Vec::new(),
-      section_unread: HashMap::new(),
+      section_notified: HashMap::new(),
       sidebar: vec![
         SidebarItem::Header(Section::Shortcuts),
         SidebarItem::Home,
@@ -1619,11 +1620,15 @@ impl Store {
     }
 
     let mut by_section: HashMap<&Section, usize> = HashMap::new();
+    self.section_notified.clear();
     let mut by_kind: HashMap<Kind, usize> = HashMap::new();
     for conv in &self.all {
       let unread = usize::from(shows_unread(&conv.g));
       *by_section.entry(&conv.section).or_default() += unread;
       *by_kind.entry(Kind::of(conv.g.kind)).or_default() += unread;
+      if notified_mark(&conv.g).is_some() {
+        *self.section_notified.entry(conv.section.clone()).or_default() += 1;
+      }
     }
     let mut tabs = vec![Tab {
       pane: Pane::All,
@@ -1665,10 +1670,6 @@ impl Store {
         .map(section_tab),
     );
     self.tabs = tabs;
-    self.section_unread.clear();
-    self
-      .section_unread
-      .extend(by_section.into_iter().map(|(section, unread)| (section.clone(), unread)));
   }
 
   /// How many conversations of a pane show as unread: its tab's count, 0 for a pane without a tab.
@@ -1676,9 +1677,9 @@ impl Store {
     self.tabs.iter().find(|tab| tab.pane == *pane).map_or(0, |tab| tab.unread)
   }
 
-  /// How many conversations of a sidebar section show as unread.
-  pub fn section_unread(&self, section: &Section) -> usize {
-    self.section_unread.get(section).copied().unwrap_or(0)
+  /// How many conversations of a sidebar section carry a mark in the Google Chat layout (`notified_mark`).
+  pub fn section_notified(&self, section: &Section) -> usize {
+    self.section_notified.get(section).copied().unwrap_or(0)
   }
 
   /// Splits the list by `list_window` around the open conversation.
@@ -2664,6 +2665,7 @@ impl Store {
     self.core.send(Command::Jump {
       group: hit.group.clone(),
       message_id: hit.message_id.clone(),
+      topic_id: Some(hit.topic_id.clone()),
       time: hit.time,
     });
     cx.notify();
@@ -2748,8 +2750,8 @@ pub const fn listed(group: &Group) -> bool {
   !group.hidden && !group.blocked
 }
 
-/// Whether the lists show a conversation as unread (bold, marked, counted, kept by the Unread filter): it is unread,
-/// and a muted one only once it mentions the user, as the Google Chat web app does.
+/// Whether the lists show a conversation in bold and keep it in the Unread filter. A muted conversation needs a
+/// mention. The Google Chat sidebar decides markers and section counts separately (`notified_mark`).
 pub const fn shows_unread(group: &Group) -> bool {
   group.unread && (!group.muted || group.mentioned)
 }
@@ -2757,6 +2759,50 @@ pub const fn shows_unread(group: &Group) -> bool {
 /// Whether the unread mark is the mention one.
 pub const fn shows_mention(group: &Group) -> bool {
   group.unread && group.mentioned
+}
+
+/// What marks a conversation at the end of its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+  /// A dot.
+  Dot,
+  /// An "@".
+  Mention,
+}
+
+/// The mark of a row in every list but the Google Chat layout's sidebar: whatever shows as unread has one.
+pub const fn list_mark(group: &Group) -> Option<Mark> {
+  if shows_mention(group) {
+    Some(Mark::Mention)
+  } else if shows_unread(group) {
+    Some(Mark::Dot)
+  } else {
+    None
+  }
+}
+
+/// The mark of a row in the Google Chat layout's sidebar, which its section counts: only unread activity that the
+/// conversation's notification setting lets through, as the web app marks it. An unread row without one stays bold.
+/// A mention marks it whatever the setting, muted too: "@" for one of the user by name, a dot for @all.
+pub const fn notified_mark(group: &Group) -> Option<Mark> {
+  if !shows_unread(group) {
+    return None;
+  }
+  let kinds = group.unread_kinds;
+  if group.mentioned {
+    return Some(if kinds.direct {
+      Mark::Mention
+    } else {
+      Mark::Dot
+    });
+  }
+  let notified = match group.notify {
+    Notify::All => true,
+    Notify::MainConversations => kinds.main || kinds.followed,
+    Notify::Mentions => kinds.followed,
+    Notify::Off => false,
+  };
+  if notified { Some(Mark::Dot) } else { None }
 }
 
 /// Whether `view` can be on screen while `features` are on: a feature's view only while it is on.
@@ -2774,11 +2820,11 @@ mod tests {
   use std::sync::Arc;
 
   use super::{
-    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Pane, Search, Section, View, conv, is_older, list_key,
-    section_order, shows, shows_mention, shows_unread, sidebar_rows,
+    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Mark, Pane, Search, Section, View, conv, is_older, list_key,
+    list_mark, notified_mark, section_order, shows, shows_mention, shows_unread, sidebar_rows,
   };
   use crate::settings::{Features, Layout, ListWindow, Sort};
-  use gchat_core::{Group, GroupId, GroupKind, Micros, Notify, Placement};
+  use gchat_core::{Group, GroupId, GroupKind, Micros, Notify, Placement, UnreadKinds};
 
   #[test]
   fn a_feature_that_is_off_has_no_view_on_screen() {
@@ -2812,6 +2858,7 @@ mod tests {
       last_read_time: 0,
       unread: false,
       mentioned: false,
+      unread_kinds: UnreadKinds::default(),
       pinned: false,
       muted: false,
       notify: Notify::All,
@@ -2996,6 +3043,61 @@ mod tests {
     assert!(shows_unread(&g) && shows_mention(&g));
     g.unread = false;
     assert!(!shows_unread(&g) && !shows_mention(&g));
+  }
+
+  /// An unread space set to `notify` whose unread messages are of `kinds`, without a mention.
+  fn unread_space(notify: Notify, kinds: UnreadKinds) -> Group {
+    let mut g = group(GroupKind::Space, Placement::ByKind);
+    g.unread = true;
+    g.notify = notify;
+    g.unread_kinds = kinds;
+    g
+  }
+
+  #[test]
+  fn the_sidebar_marks_only_what_the_notification_setting_lets_through() {
+    let other_reply = UnreadKinds::default();
+    let main = UnreadKinds { main: true, ..Default::default() };
+    let followed = UnreadKinds { followed: true, ..Default::default() };
+    for (notify, kinds, marked) in [
+      (Notify::All, other_reply, true),
+      (Notify::All, main, true),
+      (Notify::MainConversations, main, true),
+      (Notify::MainConversations, followed, true),
+      (Notify::MainConversations, other_reply, false),
+      (Notify::Mentions, main, false),
+      (Notify::Mentions, followed, true),
+      (Notify::Mentions, other_reply, false),
+      (Notify::Off, main, false),
+      (Notify::Off, followed, false),
+    ] {
+      let g = unread_space(notify, kinds);
+      assert_eq!(notified_mark(&g), marked.then_some(Mark::Dot), "{notify:?} {kinds:?}");
+      // Bold, kept by the Unread filter, and marked in the other lists all the same.
+      assert!(shows_unread(&g));
+      assert_eq!(list_mark(&g), Some(Mark::Dot));
+    }
+  }
+
+  #[test]
+  fn a_mention_marks_the_sidebar_row_under_every_setting() {
+    for (notify, muted) in [
+      (Notify::All, false),
+      (Notify::MainConversations, false),
+      (Notify::Mentions, false),
+      (Notify::Off, false),
+      (Notify::Off, true),
+    ] {
+      let mut g = unread_space(notify, UnreadKinds { main: true, ..Default::default() });
+      g.muted = muted;
+      g.mentioned = true;
+      assert_eq!(notified_mark(&g), Some(Mark::Dot), "@all, {notify:?}, muted {muted}");
+      g.unread_kinds.direct = true;
+      assert_eq!(notified_mark(&g), Some(Mark::Mention), "by name, {notify:?}, muted {muted}");
+      assert_eq!(list_mark(&g), Some(Mark::Mention));
+      g.unread = false;
+      assert_eq!(notified_mark(&g), None, "read");
+    }
   }
 
   #[test]

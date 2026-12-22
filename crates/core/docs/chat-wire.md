@@ -127,18 +127,26 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
   - A thread reply is `create_message` on the topic in every kind and comes back as `is_inline_reply`.
   - `get_group_scoped_capabilities` was not decoded (a guessed request answered 400).
   - Demo: a thread in Riley's DM; answers a DM or group chat reply in its thread.
-- `Group::mentioned` (unread activity mentions the user, `Message::mentions`) has no wire signal: `convert::group` yields false and the engine keeps it.
+- `list_topics` with `TOTAL_MESSAGE_COUNTS` returns a starter and a preview of the newest replies (up to 20 read and 1,000 unread). `TopicReadState.total_message_count` includes the starter and tombstones. `unread_message_count` belongs to the thread. Neither `read_message_count` nor `contains_more_unread_replies` tells how many replies are missing.
+  - Opening a partial thread (`LoadThread`), or reading it through MCP, requests `list_messages` with the **topic id** and the total as `page_size`. It starts with the starter, oldest first. A sort-time anchor can select a different thread.
+  - The app fills the gap up to the first reply already held. A refresh can reuse that prefix if the same reply still joins it to the preview. The topic's sort time remains the history cursor, not the starter's position on screen.
+- `Group::mentioned` (unread activity mentions the user, `Message::mentions`) and `Group::unread_kinds` (`direct` by name, `main` not a thread reply, `followed` a reply in a followed thread) say what the unread messages are.
+  - The list tells part of it (`convert::group`): its last message, when unread and from someone else, and `followed` from `GroupReadState.unread_subscribed_topic_count`. The engine keeps the rest.
   - Every group change goes through `Engine::update_group`, `upsert_listed`, or `rebuild_groups`, all ending in `engine::settle_mention`:
-    - false while read;
-    - else a loaded held history reaching back past `last_read_time` decides alone (a message from someone else, newer than the cursor, mentioning the user);
-    - short of one, the flag the stream set stays while the read cursor does not move.
-  - A history page that changes it publishes the group (`Event::GroupUpsert`).
+    - nothing while read;
+    - else a loaded held history reaching back past `last_read_time` decides alone (messages from someone else, newer than the cursor), except that it only adds to `followed`;
+    - short of one, what the stream, the list, and the search told stays while the read cursor does not move on.
+  - A history page that changes them publishes the group (`Event::GroupUpsert`).
+  - Followed threads: `list_topics` labels them in `Topic.topic_read_state.topic_label_id` (`THREAD_FOLLOWED`) beside the thread's own `last_read_time`; `History::follows` holds both.
+    - A new reply in a thread no page told of loads the conversation's newest page, only when the setting is Main conversations or Mentions and nothing else marks the conversation (`engine::needs_follow`).
+    - `TopicViewedEvent`, `TopicLabelEvent`, and `GroupUnreadSubscribedTopicCountUpdatedEvent` update what is held. They come from the schema and were not seen live.
+    - The field was present and zero in spaces with no unread followed replies. The meaning of a positive count is inferred from the field name.
   - `Engine::seed_mentions` runs once the list is in at startup, after `Command::Connect`, and after the stream returns from offline (`sync_world_and_mentions`). It reads the newest page of the Mentions search once (no paging; leaves the shortcut's hits, cursor, and `mentions.json` alone) and marks through `update_group` each listed unread conversation with a hit from someone else newer than its `last_read_time` (`engine::seeds_mention`).
-  - The Mentions search answers direct @mentions only, never @all. An @all that arrived while the app was closed shows only through the conversation's history.
+  - The Mentions search answers direct @mentions only, never @all. An @all that arrived while the app was closed shows only as the list's last message or through the conversation's history.
 - History prefetch (`Engine::prefetch_histories`; order in `engine::prefetch_order`): at startup from the cached list, once the list is in, and after `Command::Connect`; three `list_topics` at a time.
   - Cap `PREFETCH_MAX` = `HELD_HISTORIES`, since each one past what memory holds pushes an earlier prefetched history out.
-  - Each page settles the mark through `refresh_history`'s `settle_held_mention`. An unread conversation past the cap shows an @all only once its history loads.
-  - The probe prints counts of listed, unread, muted, mentioned conversations and arrived histories. The demo derives the mark from its messages.
+  - Each page settles the marks through `refresh_history`'s `settle_held_mention`. An unread conversation past the cap shows an @all that is not its last message only once its history loads.
+  - The probe prints counts of listed, unread, muted, mentioned conversations and arrived histories. The demo derives the marks from its messages; its user follows the threads they wrote in.
 
 ## Conversation actions
 

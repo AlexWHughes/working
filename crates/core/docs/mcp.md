@@ -18,6 +18,7 @@ Tool names, arguments, defaults, and refusal texts live in each tool's schema an
 - A tool for every action the app offers, each calling the engine method its `Command` arm calls (`engine/messages.rs`, `engine/info.rs`, `engine/sections.rs`), so the app shows an agent's change as its own.
 - Read tools are always listed. Write tools are listed and run only with `allow_send`.
 - `conversation` accepts a name or an id; a write needs the id or full name; a person a destructive tool names needs the exact email or full name.
+- `read_conversation` labels thread previews that omit replies. Pass the indicated `thread` to read the starter and all replies, oldest first. If Google Chat cannot return the whole thread, the tool reports an error instead of presenting a preview as complete.
 - `chat::Reads` (kept by the server, shared by every client, since the server keeps no sessions):
   - `send_message` goes only to a conversation read with `read_conversation` since the last send.
   - It remembers the messages `read_conversation` showed (16 conversations, 2000 messages each), since reading does not load a history into the engine.

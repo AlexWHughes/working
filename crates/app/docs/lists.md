@@ -12,6 +12,8 @@
 - Mentions and Starred buttons follow `Settings::show_mentions` / `show_starred`, copied into the `Store` by `sync_settings` so sidebar items and rail tabs rebuild.
 - A switch hides only the button: an open Mentions or Starred view stays open, and the other ways in keep working.
 - "View buttons" in Layout keeps only Mentions and Starred.
+- In the Google Chat sidebar, a pin appears when you hover over a conversation or focus its row with the keyboard. Mute icons and unread marks stay visible.
+- Hold Command on macOS or Ctrl on Linux and Windows to see shortcuts. A conversation's shortcut takes the place of its pin while the key is down.
 
 ## IRC layout
 
@@ -32,7 +34,7 @@ Where unread shows per filter:
 | Place | Mark |
 |---|---|
 | Rail tab | count |
-| Google Chat section header | count (`Store::section_unread`) |
+| Google Chat section header | count of marked rows while collapsed (`Store::section_notified`) |
 | IRC filter menu | count |
 | Messages header chip / Unread toggle | dot over its corner, so nothing moves (`Store::pane_unread`) |
 | Messages header Mail button | count (the only count there) |
@@ -50,7 +52,12 @@ Where unread shows per filter:
 
 - Read unread only through `store::shows_unread` / `store::shows_mention` (from `Group::mentioned`), never `Group::unread`.
 - A muted conversation reads as unread (bold, marked, counted, kept by Unread) only once it mentions the user, as the web app does.
-- Rows end with `ui::unread_mark`: one slot size for "@", the dot, or nothing. Muted conversations carry `ui::muted_mark` in every layout.
+- Rows end with `ui::mark_slot`: one slot size for "@", the dot, or nothing. Muted conversations carry `ui::muted_mark` in every layout.
+  - Every list but the Google Chat sidebar marks whatever shows as unread (`store::list_mark`): "@" for any mention, else the dot.
+  - The Google Chat sidebar marks, and its collapsed section headers count, only what the notification setting lets through (`store::notified_mark`, from `Group::unread_kinds`). The other unread rows stay bold and in the Unread filter.
+    - A mention under any setting, None and mute included: "@" by name, a dot for @all.
+    - All: any unread. Main conversations: a main conversation message or a reply in a followed thread. For you (`Notify::Mentions`): a reply in a followed thread. None: nothing else.
+  - Desktop notifications and the Dock number have their own rules (`Store::notify_incoming`, `Store::count_badge`).
 - Muted order: last within groups, as the web app lists them.
   - Google Chat section: after pinned and others (`store::section_order`).
   - IRC: at the end of their kind (`store::list_key`).

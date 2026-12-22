@@ -846,7 +846,11 @@ impl MailView {
           .text_color(rgb(MUTED))
           .child(full_time(message.time)),
       );
-    let files = message.attachments.iter().enumerate().map(|(i, file)| attachment_chip(i, file));
+    let files = message
+      .attachments
+      .iter()
+      .enumerate()
+      .map(|(i, file)| attachment_chip(&message.id, i, file));
     v_flex()
       .id(("mail-card", ix))
       .px_4()
@@ -920,10 +924,16 @@ fn full_time(time: gchat_core::Micros) -> String {
   format!("{}, {clock}", util::date_label(time))
 }
 
-/// A file of an email: its name and size. A click opens it in the media viewer, which reads it through the core. Its
-/// id is `ix`, the file's place in the email, under the card's own.
-fn attachment_chip(ix: usize, file: &MailAttachment) -> Stateful<Div> {
+/// Audio plays in place. Other files open in the viewer.
+fn attachment_chip(message: &str, ix: usize, file: &MailAttachment) -> AnyElement {
   let opened = attachment(file);
+  if viewer::is_audio(&opened) {
+    return crate::voice::player(
+      (SharedString::from(message.to_owned()), ix).into(),
+      opened,
+      crate::theme::BUBBLE,
+    );
+  }
   let glyph = viewer::file_icon(&opened);
   h_flex()
     .id(("mail-file", ix))
@@ -954,6 +964,7 @@ fn attachment_chip(ix: usize, file: &MailAttachment) -> Stateful<Div> {
         .text_color(rgb(MUTED))
         .child(size_text(file.size)),
     )
+    .into_any_element()
 }
 
 /// A muted line in the middle of an empty pane.

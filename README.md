@@ -65,7 +65,8 @@ Pick the layout that fits how you work, switch any time in Settings, and keep Ca
 - **Gmail in the same window.** `Cmd+4` opens [Mail](#mail).
 - **Calendar and Meet in the same window.** `Cmd+2` opens Google Calendar, `Cmd+3` opens Google Meet. The event editor makes new events and changes existing ones.
 - **Calls in their own window.** On macOS: voices through the system's own voice processing, cameras, screen sharing both ways, and the call's chat. On Linux and Windows, meetings open in your browser.
-- **Media viewer.** Images, video, audio, PDF, and text files open inside the app, files kept in Google Drive included.
+- **Voice messages.** Play, pause, scrub, and download audio right in the conversation. Click the speed to cycle through 1×, 1.5×, and 2×.
+- **Media viewer.** Images, video, PDF, and text files open inside the app, including files kept in Google Drive.
 - **Notifications and presence.** System notifications for messages, new mail, and event reminders, an unread badge, do-not-disturb schedules, and a custom status.
 - **Rewrite a draft.** `Cmd+Shift+R` rewrites your message through the Claude Code, Codex, or Pi CLI you already have.
 - **28 themes and your own fonts.** One theme for light, one for dark.
@@ -96,7 +97,7 @@ Mail is Gmail through the session you signed in with. There is no second sign-in
 - **Reading pane.** Beside the list when the window is wide enough, in its place when it is not.
 - **Emails as sent.** HTML renders in the system web view, in the theme's colors where the email sets none. Scripts, frames, and forms never run; links open in your browser.
 - **Light or dark emails.** A switch on an email shows every HTML email on the other background (light under a dark theme, dark under a light one). Working remembers it.
-- **Attachments.** Open in the media viewer.
+- **Attachments.** Play audio in the email or open other files in the media viewer.
 - **Writing.** `c` or **New email** opens a form with To and Cc as chips, suggested from the people directory. **Reply** and **Reply all** open a box under the last email. `Cmd+Enter` sends.
 - **Signature.** Your Gmail signature goes under the body, with a button to leave it out.
 - **Rewrite.** `Cmd+Shift+R` rewrites the body, as it does a chat message.

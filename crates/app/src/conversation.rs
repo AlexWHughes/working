@@ -14,6 +14,7 @@ use gchat_core::{
 use gpui_kit::component::input::{
   Input, InputContent, InputEvent, InputState, MoveUp, Paste, RopeExt as _, Textarea, TextareaState,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,6 +29,7 @@ use crate::images::{self, Images};
 use crate::link_prompt::{self, LinkPrompt};
 use crate::menu;
 use crate::message::{self, Act, Actor, MsgCtx, Opener, Reactors, Readers, Row};
+use crate::receipt_logic::ThreadRead;
 use crate::settings::{Layout, MessageStyle, RewriteTool, Settings, SidebarSide, ThreadView};
 use crate::store::{Forwarding, History, Store};
 use crate::text_panel::TextPanelHandle;
@@ -151,6 +153,10 @@ struct LoadState {
 /// The open thread panel: its rows (starting message first, then replies) are rebuilt with the message list.
 struct Thread {
   topic: String,
+  /// A partial preview has already triggered a request in this panel. Reopening retries a failed request.
+  requested: bool,
+  /// The first unread reply was not in the preview. Keep the opening snapshot until history arrives.
+  deferred_line: Option<message::ThreadInfo>,
   /// The rows, drawn as a cached view of their own.
   view: Entity<MessageList>,
   composer: Entity<TextareaState>,
@@ -237,6 +243,14 @@ struct MessageList {
 }
 
 impl MessageList {
+  /// A short message's height, until the virtual list measures the row.
+  const fn row_height(style: MessageStyle) -> Pixels {
+    match style {
+      MessageStyle::Comfortable | MessageStyle::Compact => px(56.),
+      MessageStyle::Irc => px(22.),
+    }
+  }
+
   fn new(rows: Vec<Row>, parts: ListParts, opener: Option<Opener>, threads: bool, cx: &mut Context<Self>) -> Self {
     let subs = [
       cx.observe(parts.images.tick(), |_, _, cx| cx.notify()),
@@ -245,13 +259,15 @@ impl MessageList {
         let density = cx.global::<Settings>().message_style;
         if density != this.density {
           this.density = density;
-          this.list.reset(this.rows.len());
+          this.list.reset_with_uniform_height(this.rows.len(), Self::row_height(density));
         }
         cx.notify();
       }),
     ];
+    let density = cx.global::<Settings>().message_style;
     Self {
-      list: ListState::new(rows.len(), ListAlignment::Bottom, px(600.)),
+      list: ListState::new(rows.len(), ListAlignment::Bottom, px(600.))
+        .with_uniform_item_height(Self::row_height(density)),
       rows,
       nick_width: Cell::default(),
       readers: Readers::default(),
@@ -261,7 +277,7 @@ impl MessageList {
       opener,
       threads,
       under_thread: false,
-      density: cx.global::<Settings>().message_style,
+      density,
       _subs: subs,
       _clock: crate::home::minute_clock(cx),
     }
@@ -269,7 +285,7 @@ impl MessageList {
 
   /// Replaces the rows, telling the list only about the changed middle so heights and scroll stay put. Rows that stay
   /// keep what they already worked out (`Row::adopt`).
-  fn set_rows(&mut self, mut new: Vec<Row>, prepended: usize, receipts: &[ReadReceipt], cx: &mut Context<Self>) {
+  fn set_rows(&mut self, mut new: Vec<Row>, receipts: &[ReadReceipt], cx: &mut Context<Self>) {
     // The message under the New line starts a run: its sender shows, whoever wrote the one above it.
     if let Some((id, _)) = &self.new_line
       && let Some(row) = new.iter_mut().find(|row| row.id == *id)
@@ -296,14 +312,22 @@ impl MessageList {
       new.adopt(old);
     }
     let top = self.list.logical_scroll_top();
-    let anchored = top.item_ix < old_len;
+    // Older pages can interleave with existing starters. Thread history inserts replies after the starter.
+    // Preserve the row under the viewport, not a count of messages that may not even be in this list.
+    let anchor = old.get(top.item_ix).filter(|_| top.item_ix >= prefix).and_then(|row| {
+      if top.item_ix >= old_len - suffix {
+        Some(new_len - (old_len - top.item_ix))
+      } else {
+        new.iter().position(|candidate| candidate.id == row.id)
+      }
+    });
     if prefix != old_len || prefix != new_len {
       self.list.splice(prefix..old_len - suffix, new_len - prefix - suffix);
     }
     *old = new;
-    if prepended > 0 && anchored && new_len > old_len {
+    if let Some(item_ix) = anchor {
       self.list.scroll_to(ListOffset {
-        item_ix: top.item_ix + (new_len - old_len),
+        item_ix,
         offset_in_item: top.offset_in_item,
       });
     }
@@ -352,8 +376,7 @@ impl MessageList {
   }
 
   /// Whether the list shows the end of its last row. A list left at its end keeps no scroll position of its own;
-  /// scrolled, it is at its end while the last row ends inside the viewport. `ListState::is_scrolled_to_end` cannot
-  /// say for a long conversation, whose rows above the ones drawn have no height yet.
+  /// scrolled, check the actual last row, since rows above the viewport can still have estimated heights.
   fn at_end(&self) -> bool {
     let count = self.list.item_count();
     let Some(last) = count.checked_sub(1) else {
@@ -421,11 +444,17 @@ impl MessageList {
 
 impl Render for MessageList {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    list(
-      self.list.clone(),
-      cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
-    )
-    .size_full()
+    div()
+      .relative()
+      .size_full()
+      .child(
+        list(
+          self.list.clone(),
+          cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
+        )
+        .size_full(),
+      )
+      .vertical_scrollbar(&self.list)
   }
 }
 
@@ -493,9 +522,8 @@ pub struct ConversationView {
   /// The conversation's read time as it was when it opened unread: what the New line of each list is placed by, and
   /// what thread replies count as new from (`thread_seen`). None when it opened read, and once the user writes in it.
   read_at_open: Option<Micros>,
-  /// When the conversation opened or the user last sent a message in it, whichever is later: what thread replies
-  /// count as new from once `read_at_open` is gone.
-  caught_up: Micros,
+  /// Read times shared by threads that have not been opened individually.
+  thread_read: ThreadRead,
   /// The last time each thread's panel was on screen, by topic: its replies up to then are read.
   threads_seen: HashMap<String, Micros>,
   /// The main list's New line is still to be placed: the messages it is placed among have not all come.
@@ -552,9 +580,11 @@ impl ConversationView {
     let me_id = me.as_ref().map_or_default(|u| u.id.clone());
     let me_avatar = me.and_then(|u| u.avatar_url);
     let read_at_open = group.unread.then_some(group.last_read_time);
-    let caught_up = crate::calendar_layout::now_micros();
-    // No thread has been on screen yet: every thread's replies count from the conversation's own time.
-    let rows = message::build_rows(&messages, &me_id, |_| Some(read_at_open.unwrap_or(caught_up)));
+    let thread_read = ThreadRead {
+      conversation: read_at_open.unwrap_or_else(crate::calendar_layout::now_micros),
+      local: None,
+    };
+    let rows = message::build_rows(&messages, &me_id, |_| Some(thread_read));
     let load = LoadState {
       loading: Cell::new(false),
       reached: Cell::new(reached),
@@ -666,7 +696,7 @@ impl ConversationView {
       _focus_clear: None,
       to_latest: false,
       read_at_open,
-      caught_up,
+      thread_read,
       threads_seen: HashMap::new(),
       placing_new_line: read_at_open.is_some(),
       marked: None,
@@ -693,6 +723,16 @@ impl ConversationView {
     // What the view draws from outside it: the header's and the `@` menu's pictures, and the header's presence dot.
     view._subs.push(cx.observe(view.images.tick(), |_, _, cx| cx.notify()));
     view._subs.push(cx.observe_global::<crate::ui::People>(|_, cx| cx.notify()));
+    // The list's scroll handler only runs for the wheel. The scrollbar notifies the list instead.
+    // Page on release, not while the thumb is down: inserting older rows would move its target.
+    let mut position = view.main.read(cx).list.logical_scroll_top();
+    view._subs.push(cx.observe(&view.main, move |this, main, cx| {
+      let list = &main.read(cx).list;
+      if !list.is_scrollbar_dragging() && list.logical_scroll_top() != position {
+        position = list.logical_scroll_top();
+        this.check_scroll(cx);
+      }
+    }));
     view.show_draft(false, window, cx);
     view.want_members(cx);
     view.place_new_line(false, true, cx);
@@ -810,7 +850,7 @@ impl ConversationView {
       let avatar = avatar.clone();
       view.update(cx, |list, _| list.parts.me_avatar = avatar);
     }
-    self.rebuild(0, cx);
+    self.rebuild(cx);
     self.place_new_line(false, true, cx);
     cx.notify();
   }
@@ -848,6 +888,9 @@ impl ConversationView {
   fn clear_new_line(&mut self, cx: &mut Context<Self>) {
     self.read_at_open = None;
     self.placing_new_line = false;
+    if let Some(thread) = &mut self.thread {
+      thread.deferred_line = None;
+    }
     self.marked = None;
     for view in self.lists() {
       view.update(cx, |list, cx| list.set_new_line(None, cx));
@@ -880,7 +923,11 @@ impl ConversationView {
     self.marked = Some(from);
     self.read_at_open = Some(from - 1);
     self.placing_new_line = false;
-    self.rebuild_main(0, cx);
+    if let Some(thread) = &mut self.thread {
+      thread.deferred_line = None;
+    }
+    self.thread_read = ThreadRead { conversation: from - 1, local: None };
+    self.rebuild_main(cx);
     for view in self.lists() {
       view.update(cx, |list, cx| {
         let line = message::marked_line(&self.messages, &list.rows, &self.me_id, from);
@@ -966,7 +1013,7 @@ impl ConversationView {
     let held = self.messages.clone();
     self.reactors.update(cx, |reactors, cx| reactors.prune(&held, cx));
     self.loaded = true;
-    self.rebuild(prepended, cx);
+    self.rebuild(cx);
 
     if self.load.loading.get() {
       self.load.stalled.set(prepended == 0 && !reached_start);
@@ -1255,15 +1302,13 @@ impl ConversationView {
     }
   }
 
-  /// The time from which a thread's replies count as new on its footer (`message::build_rows`): the later of the
-  /// conversation's own (`read_at_open` while there is one, else `caught_up`) and the last time the thread's panel
-  /// was on screen. None for the thread whose panel is open, whose replies are all on screen.
-  fn thread_seen(&self, topic: &str) -> Option<Micros> {
+  /// The conversation's read time and any explicit local read of this thread. An open thread counts no new replies.
+  fn thread_seen(&self, topic: &str) -> Option<ThreadRead> {
     if self.thread.as_ref().is_some_and(|thread| thread.topic == topic) {
       return None;
     }
-    let base = self.read_at_open.unwrap_or(self.caught_up);
-    Some(self.threads_seen.get(topic).map_or(base, |&seen| seen.max(base)))
+    let local = self.threads_seen.get(topic).copied().max(self.thread_read.local);
+    Some(ThreadRead { local, ..self.thread_read })
   }
 
   /// Notes that a thread's panel leaves the screen: its replies up to now are read.
@@ -1272,14 +1317,15 @@ impl ConversationView {
   }
 
   /// Rebuilds the main list rows and the thread panel rows from the current messages.
-  fn rebuild(&mut self, prepended: usize, cx: &mut Context<Self>) {
-    self.rebuild_main(prepended, cx);
+  fn rebuild(&mut self, cx: &mut Context<Self>) {
+    self.rebuild_main(cx);
     let Some(thread) = &self.thread else {
       return;
     };
     let receipts = self.receipts.clone();
     if let Some(rows) = message::build_thread_rows(&self.messages, &thread.topic, &self.me_id) {
-      thread.view.update(cx, |list, cx| list.set_rows(rows, 0, &receipts, cx));
+      thread.view.update(cx, |list, cx| list.set_rows(rows, &receipts, cx));
+      self.load_thread(cx);
     } else if let Some(thread) = self.thread.take() {
       // The starting message is gone.
       self.left_thread(thread.topic);
@@ -1288,12 +1334,37 @@ impl ConversationView {
     }
   }
 
+  /// A cached thread may turn out to be incomplete when fresh history arrives.
+  fn load_thread(&mut self, cx: &mut Context<Self>) {
+    let Some(thread) = &mut self.thread else {
+      return;
+    };
+    let partial = thread
+      .view
+      .read(cx)
+      .rows
+      .first()
+      .is_some_and(|row| row.msg.missing_replies() > 0);
+    if thread.requested == partial {
+      return;
+    }
+    thread.requested = partial;
+    if partial {
+      let topic = thread.topic.clone();
+      self.command(Command::LoadThread { group: self.group.id.clone(), topic });
+    } else if let Some(info) = thread.deferred_line.take() {
+      thread.view.update(cx, |list, cx| {
+        list.set_new_line(message::thread_new_line(&list.rows, info, &self.me_id), cx);
+      });
+    }
+  }
+
   /// Rebuilds the main list rows, whose thread footers count new replies (`thread_seen`): again whenever a thread
   /// panel opens or closes and whenever the user sends.
-  fn rebuild_main(&mut self, prepended: usize, cx: &mut Context<Self>) {
+  fn rebuild_main(&mut self, cx: &mut Context<Self>) {
     let rows = message::build_rows(&self.messages, &self.me_id, |topic| self.thread_seen(topic));
     let receipts = self.receipts.clone();
-    self.main.update(cx, |list, cx| list.set_rows(rows, prepended, &receipts, cx));
+    self.main.update(cx, |list, cx| list.set_rows(rows, &receipts, cx));
   }
 
   /// Tells the main list whether a thread is open, which under the pop-up hides its toolbar.
@@ -1323,7 +1394,7 @@ impl ConversationView {
       return;
     }
     let main = self.main.read(cx);
-    if main.list.viewport_bounds().size.height <= px(0.) {
+    if main.list.is_scrollbar_dragging() || main.list.viewport_bounds().size.height <= px(0.) {
       return;
     }
     if main.at_top() {
@@ -1501,6 +1572,7 @@ impl ConversationView {
           self.core.send(Command::Jump {
             group: self.group.id.clone(),
             message_id: origin.message_id,
+            topic_id: None,
             time,
           });
         }
@@ -1662,6 +1734,15 @@ impl ConversationView {
     let Some(rows) = message::build_thread_rows(&self.messages, topic, &self.me_id) else {
       return;
     };
+    let unread = self
+      .main
+      .read(cx)
+      .rows
+      .iter()
+      .find(|row| row.msg.topic() == topic)
+      .and_then(|row| row.thread)
+      .filter(|info| info.new > 0);
+    let deferred_line = unread.filter(|info| self.marked.is_none() && info.new >= rows.len());
     let parts = ListParts {
       images: self.images.clone(),
       core: self.core.clone(),
@@ -1676,9 +1757,11 @@ impl ConversationView {
       let mut list = MessageList::new(rows, parts, None, false, cx);
       list.readers = Readers::place(&list.rows, &receipts);
       // The thread's own New line, placed as the main list's is, and the panel opens on it.
-      let line = match self.marked {
-        Some(from) => message::marked_line(&self.messages, &list.rows, &self.me_id, from),
-        None => self
+      let line = match (self.marked, unread) {
+        (Some(from), _) => message::marked_line(&self.messages, &list.rows, &self.me_id, from),
+        (None, Some(info)) => message::thread_new_line(&list.rows, info, &self.me_id),
+        (None, None) if self.threads_seen.contains_key(topic) => None,
+        (None, None) => self
           .read_at_open
           .and_then(|read| message::new_line(&self.messages, &list.rows, &self.me_id, read, false)),
       };
@@ -1710,6 +1793,8 @@ impl ConversationView {
     }
     self.thread = Some(Thread {
       topic: topic.to_string(),
+      requested: false,
+      deferred_line,
       view,
       composer,
       files: Vec::new(),
@@ -1717,7 +1802,8 @@ impl ConversationView {
     });
     self.show_draft(true, window, cx);
     self.set_under_thread(cx);
-    self.rebuild_main(0, cx);
+    self.load_thread(cx);
+    self.rebuild_main(cx);
     self.sync_marks(cx);
     cx.notify();
   }
@@ -1730,7 +1816,7 @@ impl ConversationView {
     release(thread.files, window, cx);
     self.left_thread(thread.topic);
     self.set_under_thread(cx);
-    self.rebuild_main(0, cx);
+    self.rebuild_main(cx);
     self.editing.take_if(|editing| editing.in_thread);
     self.link.take_if(|prompt| prompt.in_thread);
     self.composer.update(cx, |state, cx| state.focus(window, cx));
@@ -1807,8 +1893,8 @@ impl ConversationView {
   /// The user has read everything here: the New line and their mark go, and thread replies count as new only past now.
   fn read_all(&mut self, cx: &mut Context<Self>) {
     self.clear_new_line(cx);
-    self.caught_up = crate::calendar_layout::now_micros();
-    self.rebuild_main(0, cx);
+    self.thread_read.local = Some(crate::calendar_layout::now_micros());
+    self.rebuild_main(cx);
   }
 
   // Attachments.
@@ -2587,6 +2673,16 @@ impl ConversationView {
           .text_color(rgb(TEXT))
           .child("Thread"),
       )
+      .when(thread.requested, |header| {
+        header.child(
+          div()
+            .min_w_0()
+            .truncate()
+            .text_size(FONT_SM)
+            .text_color(rgb(MUTED))
+            .child("Older replies not loaded"),
+        )
+      })
       .child(
         div()
           .id("thread-close")
