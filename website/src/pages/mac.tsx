@@ -1,5 +1,5 @@
 import type { VNode } from "preact";
-import { Code, Download, Files, Screenshot } from "../components";
+import { Code, Download, Files, Screenshot, Shortcuts } from "../components";
 import { shots } from "../images";
 import { Article, type Page } from "../layout";
 import { site } from "../site";
@@ -8,58 +8,81 @@ function Mac(): VNode {
   return (
     <Article
       crumb="Mac"
-      title="Google Chat and Gmail for Mac"
-      lede="Working is a native macOS app for Google Chat, Gmail, Google Calendar, and Meet in one window: a Dock badge for unread chats and mail, system notifications, the menu bar and shortcuts of a Mac app, and Meet calls in their own window."
+      title="Working for Mac"
+      lede="Google Chat, Gmail, Calendar, and Meet in one native app for macOS 13 or later. Install with Homebrew or download the universal disk image."
+      actions={<Download>Download for Mac</Download>}
+      preview={
+        <Screenshot
+          shot={shots.rail}
+          alt="Working on macOS with unread counts in the Rail and a bot asking for approval in a chat"
+          sizes="(min-width: 76rem) 36rem, (min-width: 60rem) 48vw, 100vw"
+          eager
+        />
+      }
+      nav={[
+        { id: "install", label: "Install" },
+        { id: "dock", label: "Dock and alerts" },
+        { id: "meet", label: "Meet calls" },
+        { id: "mail", label: "Gmail" },
+        { id: "shortcuts", label: "Shortcuts" },
+        { id: "files", label: "File locations" },
+      ]}
     >
-      <Download>Download for macOS</Download>
-      <Screenshot
-        shot={shots.rail}
-        alt="Working on macOS in the Rail layout: tabs with unread counts, the chat list, and a bot conversation with build and approval cards"
-        sizes="(min-width: 48rem) 46rem, 100vw"
-        eager
-      />
-
-      <section>
-        <h2>Install</h2>
-        <p>With Homebrew:</p>
+      <section id="install">
+        <h2>Install on Apple silicon or Intel</h2>
+        <p>
+          The same signed and notarized app runs on both. Download the{" "}
+          <a href={site.releases}>disk image</a> ending in <code>_universal.dmg</code>, open it, and
+          drag Working into Applications.
+        </p>
+        <p>Or run this command in Terminal if you use Homebrew:</p>
         <Code>{site.brew}</Code>
         <p>
-          Or download the <code>.dmg</code> from the <a href={site.releases}>latest release</a> and
-          open it. Then sign in with Google on the welcome screen.
+          Open Working from Applications and sign in with Google on the welcome screen. Working
+          checks for updates automatically.
         </p>
       </section>
 
-      <section>
-        <h2>Requirements</h2>
+      <section id="dock">
+        <h2>Dock and notifications</h2>
         <p>
-          macOS 13 or newer, on Apple silicon or Intel. The download is one universal app, signed
-          and notarized.
+          The Dock badge counts unread chats and unread inbox threads. If you turn off Mail in{" "}
+          <strong>Settings › Features</strong>, Working stops checking Gmail and counts only chats.
+          Notification Center shows messages, new mail, and event reminders.
+        </p>
+        <p>
+          Closing the window leaves Working running. Click its Dock icon to reopen it. During a
+          call, that brings the call forward instead. Choose <strong>Open Working</strong> in the
+          call window or press <kbd>⌘0</kbd> to return to the main window.
         </p>
       </section>
 
-      <section>
-        <h2>What the Mac app does</h2>
-        <ul>
-          <li>
-            Opens Home, Calendar, Meet, and Mail with ⌘1 to ⌘4, and jumps to any conversation with
-            ⌘K.
-          </li>
-          <li>
-            Reads and writes Gmail in the same window: the Inbox, Starred, Sent, All mail, your
-            labels, and Gmail search, with new emails, replies, archive, and mark as unread.
-          </li>
-          <li>Counts unread chats and unread inbox threads on the Dock icon.</li>
-          <li>Posts to Notification Center for new messages, new mail, and event reminders.</li>
-          <li>
-            Runs calls in their own window, with the system's voice processing on the microphone,
-            the camera, the call's chat, and screen sharing through the macOS picker.
-          </li>
-          <li>
-            Follows the system between a light theme and a dark one, and previews themes with ⌘⇧T.
-          </li>
-          <li>Updates itself.</li>
-        </ul>
+      <section id="meet">
+        <h2>Meet calls in their own window</h2>
+        <p>
+          Join from a Calendar event or the Meet view. You can keep a conversation open beside the
+          call, read the meeting chat, and share a window or screen with the macOS picker. Working
+          uses macOS voice processing for your microphone.
+        </p>
+        <p>
+          In the call window, press <kbd>⌘D</kbd> to mute or unmute, <kbd>⌘E</kbd> to turn the
+          camera on or off, and <kbd>⇧⌘S</kbd> to share your screen.
+        </p>
       </section>
+
+      <section id="mail">
+        <h2>Gmail without a second sign-in</h2>
+        <p>
+          Open Mail to browse Inbox, Starred, Sent, All mail, and your labels. The search box
+          accepts Gmail queries. You can compose, reply, archive a thread, or mark it unread.
+        </p>
+        <p>
+          Working can follow the Mac's light and dark appearance. If an email is hard to read,
+          switch its background without changing the app's theme.
+        </p>
+      </section>
+
+      <Shortcuts mac />
 
       <Files settings="~/.config/working" cache="~/Library/Caches/working" />
     </Article>
@@ -69,8 +92,8 @@ function Mac(): VNode {
 export const mac: Page = {
   path: "/mac/",
   crumb: "Mac",
-  title: "Google Chat and Gmail for Mac: a native macOS app | Working",
+  title: "Google Chat and Gmail for Mac | Working for macOS",
   description:
-    "Working is a native Mac app for Google Chat, Gmail, Calendar, and Meet on macOS 13 or newer. Homebrew or dmg, with a Dock badge, notifications, and Meet calls.",
+    "Install Working on macOS 13 or later with Homebrew or a universal disk image. Get Google Chat, Gmail, Calendar, and Meet calls in a native Mac app.",
   body: Mac,
 };

@@ -4,13 +4,21 @@ import { href } from "../site";
 
 function NotFound(): VNode {
   return (
-    <article class="doc">
-      <h1>This page does not exist</h1>
-      <p class="lede">
-        The link may be old or mistyped. The <a href={href("/")}>home page</a> has the downloads and
-        the guides for each system.
-      </p>
-    </article>
+    <section class="missing">
+      <div class="wrap">
+        <p>404</p>
+        <h1>Page not found</h1>
+        <p class="lede">Check the address or head back to Working.</p>
+        <div class="actions">
+          <a class="button" href={href("/")}>
+            Back to home
+          </a>
+          <a class="text-link" href={href("/#install")}>
+            Find a download
+          </a>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -19,6 +27,6 @@ export const notFound: Page = {
   hidden: true,
   title: "Page not found | Working",
   description:
-    "This page does not exist. The home page of Working, the desktop app for Google Chat, Gmail, Calendar, and Meet, has the downloads and each system's guide.",
+    "This address does not match a page on the Working website. Head to the home page for app previews, desktop downloads, and setup guides.",
   body: NotFound,
 };

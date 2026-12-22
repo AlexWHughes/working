@@ -1,0 +1,192 @@
+.doc-intro,
+.missing {
+  margin-top: calc(-1 * var(--bar));
+  padding-block: calc(var(--bar) + clamp(3rem, 5vw, 5rem)) var(--section);
+  background: linear-gradient(var(--sky), var(--wash));
+}
+
+.doc-intro .wrap {
+  display: flex;
+  align-items: center;
+  gap: 6%;
+}
+
+.doc-intro .wrap > :first-child {
+  flex: 1;
+  max-width: 48rem;
+}
+
+.doc-intro .window {
+  width: 50%;
+}
+
+.crumbs {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  margin-bottom: 1.125rem;
+  font-size: 0.9375rem;
+  font-weight: 550;
+}
+
+.crumbs svg {
+  color: var(--muted);
+  font-size: 0.75em;
+}
+
+.doc-intro .lede,
+.missing .lede {
+  margin-top: 1.5rem;
+}
+
+.doc-intro .actions,
+.missing .actions {
+  margin-top: 2rem;
+}
+
+.doc-body {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 48rem);
+  gap: 6%;
+  padding-block: var(--section);
+  align-items: start;
+}
+
+.doc-body nav {
+  position: sticky;
+  top: 2rem;
+  max-height: calc(100vh - 4rem);
+  overflow-y: auto;
+  display: flex;
+  align-items: start;
+  flex-direction: column;
+  border-left: 2px solid var(--line);
+  padding-inline: 1.375rem;
+  font-size: 1rem;
+}
+
+.doc-body nav a:not(:hover) {
+  text-decoration: none;
+  color: var(--muted);
+}
+
+.doc-content {
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.doc-content section + section {
+  margin-top: 3.5rem;
+  padding-top: 3.5rem;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: -2rem;
+}
+
+.doc-content h2 {
+  font-size: clamp(1.75rem, 3.25vw, 2.25rem);
+  letter-spacing: -0.035em;
+}
+
+.doc-content h3 {
+  margin-top: 2rem;
+}
+
+.doc-content :where(p, ul, ol, pre, table, dl) {
+  margin-top: 1rem;
+}
+
+.doc-content :is(ol, ul) {
+  padding-left: 1.4rem;
+}
+
+.doc-content li {
+  padding-left: 0.375rem;
+}
+
+.doc-content li + li {
+  margin-top: 0.5rem;
+}
+
+.doc-content li::marker {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.doc-content pre {
+  padding: 1rem 1.25rem;
+  border-radius: 0.875rem;
+  background: var(--wash);
+  white-space: pre-wrap;
+  line-height: 1.5;
+  user-select: all;
+}
+
+code {
+  font: 0.9em var(--mono);
+}
+
+:not(pre) > code {
+  font-size: 0.875em;
+  padding: 0.13em 0.28em;
+  border-radius: 0.25em;
+  background: var(--wash);
+}
+
+.doc-content table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 1rem;
+}
+
+.doc-content :is(th, td) {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.35;
+}
+
+.doc-content :is(th, td):last-child {
+  text-align: right;
+  padding-left: 0.75rem;
+  width: 45%;
+}
+
+.missing {
+  text-align: center;
+  padding-block: calc(var(--bar) + var(--section)) var(--section);
+}
+
+.missing .actions {
+  justify-content: center;
+}
+.missing h1 {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 60rem) {
+  .doc-intro .wrap {
+    flex-direction: column;
+    gap: 3rem;
+    align-items: start;
+  }
+  .doc-intro .window {
+    width: 100%;
+  }
+  .doc-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+    padding-top: 2rem;
+  }
+  .doc-body nav {
+    position: static;
+    padding: 0 0 1.25rem;
+    border-left: none;
+    border-bottom: 1px solid var(--line);
+    flex-flow: row wrap;
+    gap: 0 1.25rem;
+    max-height: none;
+  }
+  .doc-content table {
+    font-size: 0.9375rem;
+  }
+}

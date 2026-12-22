@@ -9,6 +9,7 @@ const base = origin.pathname.replace(/\/$/, "");
 
 export const site = {
   name: "Working",
+  headline: "Four apps. One window.",
   tagline: "Google Chat, Gmail, Calendar, and Meet in one desktop app",
   version: workspace.package.version,
   repo: "https://github.com/felipefdl/working",
