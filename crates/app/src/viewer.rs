@@ -117,9 +117,13 @@ pub fn image_menu(core: &Core, att: &Attachment, at: Point<Pixels>, window: &mut
   let (save_core, save_att) = (core.clone(), att.clone());
   let url = att.url.clone();
   let items = vec![
-    MenuItem::new("Copy Image", move |_, cx| copy_image(&copy_core, &copy_att, cx)),
-    MenuItem::new("Save Image As…", move |_, cx| save_attachment(&save_core, &save_att, cx)),
-    MenuItem::new("Open in Browser", move |_, cx| cx.open_url(&url)),
+    MenuItem::new(tr!("details.viewer.copy_image"), move |_, cx| {
+      copy_image(&copy_core, &copy_att, cx)
+    }),
+    MenuItem::new(tr!("details.viewer.save_image"), move |_, cx| {
+      save_attachment(&save_core, &save_att, cx)
+    }),
+    MenuItem::new(tr!("details.viewer.browser"), move |_, cx| cx.open_url(&url)),
   ];
   menu::show(at, items, window, cx);
 }
@@ -130,12 +134,14 @@ pub fn audio_menu(core: &Core, att: &Attachment, at: Point<Pixels>, window: &mut
   let (system_core, system_att) = (core.clone(), att.clone());
   let url = att.url.clone();
   let items = vec![
-    MenuItem::new("Save As…", move |_, cx| save_attachment(&save_core, &save_att, cx)),
-    MenuItem::new("Open in Default App", move |_, cx| {
+    MenuItem::new(tr!("details.viewer.save_as"), move |_, cx| {
+      save_attachment(&save_core, &save_att, cx)
+    }),
+    MenuItem::new(tr!("details.viewer.default_app"), move |_, cx| {
       crate::voice::stop(cx);
       open_in_system(&system_core, &system_att, cx);
     }),
-    MenuItem::new("Open in Browser", move |_, cx| cx.open_url(&url)),
+    MenuItem::new(tr!("details.viewer.browser"), move |_, cx| cx.open_url(&url)),
   ];
   menu::show(at, items, window, cx);
 }
@@ -285,11 +291,11 @@ async fn attachment_bytes(core: &Core, att: &Attachment) -> Option<Arc<Vec<u8>>>
 pub fn save_attachment(core: &Core, att: &Attachment, cx: &mut App) {
   let downloads = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
   let name = if att.name.is_empty() {
-    "attachment".to_string()
+    tr!("details.viewer.attachment")
   } else {
-    att.name.clone()
+    att.name.as_str()
   };
-  let choice = cx.prompt_for_new_path(&downloads, Some(&name));
+  let choice = cx.prompt_for_new_path(&downloads, Some(name));
   let (core, att) = (core.clone(), att.clone());
   cx.spawn(async move |cx| {
     let Ok(Ok(Some(path))) = choice.await else {
@@ -365,7 +371,8 @@ fn human_size(bytes: u64) -> String {
   if unit == 0 {
     format!("{bytes} B")
   } else {
-    format!("{value:.1} {}", UNITS[unit])
+    let size = gchat_core::language::tenths((value * 10.).round_ties_even() as u64);
+    format!("{size} {}", UNITS[unit])
   }
 }
 
@@ -480,7 +487,8 @@ fn serve(
 // State.
 
 struct ImageView {
-  thumb_url: Option<String>,
+  /// The window's pixels per point when the image opened, which its stand-in stays decoded for.
+  scale_factor: f32,
   full: Option<Arc<RenderImage>>,
   loading: bool,
   /// Natural size in logical pixels; filled from the attachment, else from the first decoded image.
@@ -526,12 +534,37 @@ pub struct Viewer {
   generation: u64,
   focus: FocusHandle,
   previous_focus: Option<FocusHandle>,
-  /// The name of the toolbar button under the pointer, shown in the toolbar.
+  /// The translation key of the toolbar button under the pointer.
   hint: Option<&'static str>,
 }
 
 fn fit_scale(natural: (f32, f32), viewport: (f32, f32)) -> f32 {
   (viewport.0 / natural.0).min(viewport.1 / natural.1).min(1.0)
+}
+
+/// The picture the conversation draws for the attachment, shown until the original is there.
+fn stand_in(images: &Images, att: &Attachment, scale_factor: f32, cx: &App) -> Option<Arc<RenderImage>> {
+  images.attachment(att, crate::message::THUMB_MAX, scale_factor, cx)
+}
+
+/// Whether the stand-in is already the whole animation at its own size, so the original has nothing to add.
+fn plays_in_full(image: &RenderImage, att: &Attachment) -> bool {
+  let (Some(width), Some(height)) = (att.width, att.height) else {
+    return false;
+  };
+  let size = image.size(0);
+  image.frame_count() > 1
+    && i64::from(size.width.0) >= i64::from(width)
+    && i64::from(size.height.0) >= i64::from(height)
+}
+
+/// The image to show: the original, unless it is a still (the poster, when the original did not load) and the
+/// stand-in plays.
+fn best_image(full: Option<Arc<RenderImage>>, stand_in: Option<Arc<RenderImage>>) -> Option<Arc<RenderImage>> {
+  match (full, stand_in) {
+    (Some(full), Some(stand_in)) if full.frame_count() == 1 && stand_in.frame_count() > 1 => Some(stand_in),
+    (full, stand_in) => full.or(stand_in),
+  }
 }
 
 impl Viewer {
@@ -614,10 +647,11 @@ impl Viewer {
       (Some(w), Some(h)) => Some((w as f32 / scale_factor, h as f32 / scale_factor)),
       _ => None,
     };
+    let complete = stand_in(&self.images, &att, scale_factor, cx).is_some_and(|image| plays_in_full(&image, &att));
     let view = ImageView {
-      thumb_url: att.thumb_url.clone(),
+      scale_factor,
       full: None,
-      loading: true,
+      loading: !complete,
       natural,
       scale: None,
       pan: (0., 0.),
@@ -629,6 +663,9 @@ impl Viewer {
       body: Body::Image(view),
       temp: None,
     });
+    if complete {
+      return;
+    }
     let core = self.core.clone();
     cx.spawn_in(window, async move |this, cx| {
       let mut original = None;
@@ -949,20 +986,20 @@ impl Viewer {
 
   // Rendering.
 
-  /// Shows `label` in the toolbar while the pointer is on `button`. A tooltip would open under the bar, where a file's
+  /// Shows the hint for `key` while the pointer is on `button`. A tooltip would open under the bar, where a file's
   /// web view draws over everything the window paints.
-  fn named(button: Stateful<Div>, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+  fn named(button: Stateful<Div>, key: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
     button.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
       if *hovered {
-        this.hint = Some(label);
-      } else if this.hint == Some(label) {
+        this.hint = Some(key);
+      } else if this.hint == Some(key) {
         this.hint = None;
       }
       cx.notify();
     }))
   }
 
-  fn button(id: &'static str, glyph: Icon, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+  fn button(id: &'static str, glyph: Icon, key: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
     let button = div()
       .id(id)
       .size(px(36.))
@@ -973,7 +1010,7 @@ impl Viewer {
       .cursor_pointer()
       .hover(|s| s.bg(rgba(0xffffff1f)))
       .child(icon(glyph, 18., WHITE));
-    Self::named(button, label, cx)
+    Self::named(button, key, cx)
   }
 
   fn toolbar(&self, zoom_percent: Option<u32>, cx: &mut Context<Self>) -> Div {
@@ -1012,13 +1049,13 @@ impl Viewer {
           .font_weight(FontWeight::MEDIUM)
           .child(name),
       )
-      .children(self.hint.map(|label| {
+      .children(self.hint.map(|key| {
         div()
           .flex_shrink_0()
           .px_2()
           .text_size(FONT_SM)
           .text_color(rgba(0xffffffb3))
-          .child(label)
+          .child(tr!(key))
       }))
       .when_some(zoom_percent, |bar, percent| {
         let actual = div()
@@ -1035,41 +1072,43 @@ impl Viewer {
           .child(format!("{percent}%"));
         bar
           .child(
-            Self::button("zoom-out", Icon::ZoomOut, "Zoom out", cx)
+            Self::button("zoom-out", Icon::ZoomOut, "details.viewer.zoom_out", cx)
               .on_click(cx.listener(|this, _, window, cx| this.zoom_by(1. / ZOOM_STEP, (0., 0.), window, cx))),
           )
-          .child(Self::named(actual, "Actual size", cx))
+          .child(Self::named(actual, "details.viewer.actual_size", cx))
           .child(
-            Self::button("zoom-in", Icon::ZoomIn, "Zoom in", cx)
+            Self::button("zoom-in", Icon::ZoomIn, "details.viewer.zoom_in", cx)
               .on_click(cx.listener(|this, _, window, cx| this.zoom_by(ZOOM_STEP, (0., 0.), window, cx))),
           )
           .child(
-            Self::button("zoom-fit", Icon::Fit, "Fit to window", cx)
+            Self::button("zoom-fit", Icon::Fit, "details.viewer.fit", cx)
               .on_click(cx.listener(|this, _, _, cx| this.zoom_fit(cx))),
           )
           .child(div().w(px(1.)).h(px(20.)).mx_2().bg(rgba(0xffffff33)))
       })
       .when(is_image, |bar| {
         bar.child(
-          Self::button("copy", Icon::Copy, "Copy image", cx)
+          Self::button("copy", Icon::Copy, "details.viewer.copy_hint", cx)
             .on_click(move |_, _, cx| copy_image(&copy_core, &copy_att, cx)),
         )
       })
       .child(
-        Self::button("download", Icon::Download, "Save as…", cx)
+        Self::button("download", Icon::Download, "details.viewer.save_hint", cx)
           .on_click(move |_, _, cx| save_attachment(&core, &att, cx)),
       )
       .when(has_file, |bar| {
         bar.child(
-          Self::button("system", Icon::AppWindow, "Open in default app", cx)
+          Self::button("system", Icon::AppWindow, "details.viewer.default_hint", cx)
             .on_click(move |_, _, cx| open_in_system(&system_core, &system_att, cx)),
         )
       })
       .child(
-        Self::button("browser", Icon::ExternalLink, "Open in browser", cx).on_click(move |_, _, cx| cx.open_url(&url)),
+        Self::button("browser", Icon::ExternalLink, "details.viewer.browser_hint", cx)
+          .on_click(move |_, _, cx| cx.open_url(&url)),
       )
       .child(
-        Self::button("close", Icon::X, "Close", cx).on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+        Self::button("close", Icon::X, "common.close", cx)
+          .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
       )
   }
 
@@ -1079,11 +1118,7 @@ impl Viewer {
     let Some(Open { att, body: Body::Image(view), .. }) = &mut self.state else {
       return (None, div().into_any_element());
     };
-    let thumb = view
-      .thumb_url
-      .as_deref()
-      .and_then(|url| self.images.thumb(url, crate::message::THUMB_MAX, scale_factor, cx));
-    let image = view.full.clone().or(thumb);
+    let image = best_image(view.full.clone(), stand_in(&self.images, att, view.scale_factor, cx));
     if view.natural.is_none()
       && let Some(image) = &image
     {
@@ -1102,9 +1137,9 @@ impl Viewer {
     };
     let (Some(image), Some(natural)) = (image, view.natural) else {
       let text = if view.loading {
-        "Loading…"
+        tr!("common.loading")
       } else {
-        "Couldn’t load this image"
+        tr!("details.viewer.image_failed")
       };
       return (None, self.viewport_frame(message(text), cx));
     };
@@ -1140,7 +1175,7 @@ impl Viewer {
         cx.stop_propagation();
         image_menu(&core, &att, event.position, window, cx);
       })
-      .child(img(image).size_full().object_fit(ObjectFit::Fill));
+      .child(images::media(image).size_full().object_fit(ObjectFit::Fill));
 
     let mut frame = div().size_full().relative().child(picture);
     if loading {
@@ -1153,7 +1188,7 @@ impl Viewer {
             .bg(rgba(0x000000a6))
             .text_size(FONT_SM)
             .text_color(rgba(0xffffffcc))
-            .child("Loading full resolution…"),
+            .child(tr!("details.viewer.full_resolution")),
         ),
       );
     }
@@ -1245,11 +1280,13 @@ impl Viewer {
             .pt_2()
             .when(with_save, |row| {
               row.child(
-                Self::pill("save-as", "Save As…", true).on_click(move |_, _, cx| save_attachment(&core, &att, cx)),
+                Self::pill("save-as", tr!("details.viewer.save_as"), true)
+                  .on_click(move |_, _, cx| save_attachment(&core, &att, cx)),
               )
             })
             .child(
-              Self::pill("open-browser", "Open in Browser", !with_save).on_click(move |_, _, cx| cx.open_url(&url)),
+              Self::pill("open-browser", tr!("details.viewer.browser"), !with_save)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
             ),
         )
         .into_any_element()
@@ -1260,18 +1297,21 @@ impl Viewer {
         div()
           .text_color(rgba(0xffffffb3))
           .text_size(FONT_LG)
-          .child(format!("Downloading {title}…"))
+          .child(tr!("details.viewer.downloading", title = title))
           .into_any_element(),
       )
       .into_any_element(),
-      FileState::Failed(err) => centered(card(format!("Couldn’t download this file: {err}"), false)).into_any_element(),
+      FileState::Failed(err) => {
+        centered(card(tr!("details.viewer.download_failed", error = err), false)).into_any_element()
+      },
       FileState::Info { len } => {
         let mime = if att.mime.is_empty() {
-          "Unknown type".to_string()
+          tr!("details.viewer.unknown_type")
         } else {
-          att.mime.clone()
+          att.mime.as_str()
         };
-        centered(card(format!("{mime} · {}\nNo preview available.", human_size(*len)), true)).into_any_element()
+        let detail = tr!("details.viewer.no_preview", mime = mime, size = human_size(*len));
+        centered(card(detail, true)).into_any_element()
       },
       FileState::Preview { web, .. } => div().size_full().children(web.clone()).into_any_element(),
     };
@@ -1327,8 +1367,12 @@ impl Render for Viewer {
 
 #[cfg(test)]
 mod tests {
-  use super::{Class, classify, content_type, extension, human_size, parse_range, poster_url};
+  use super::{
+    Class, best_image, classify, content_type, extension, human_size, parse_range, plays_in_full, poster_url,
+  };
   use gchat_core::{Attachment, AttachmentKind};
+  use gpui_kit::RenderImage;
+  use std::sync::Arc;
 
   fn att(kind: AttachmentKind, name: &str, mime: &str) -> Attachment {
     Attachment {
@@ -1346,6 +1390,8 @@ mod tests {
   fn human_size_steps() {
     assert_eq!(human_size(512), "512 B");
     assert_eq!(human_size(1536), "1.5 KB");
+    assert_eq!(human_size(1280), "1.2 KB");
+    assert_eq!(human_size(1792), "1.8 KB");
     assert_eq!(human_size(1024 * 1024), "1.0 MB");
   }
 
@@ -1396,6 +1442,35 @@ mod tests {
     assert_eq!(parse_range("bytes=50-10", 100), None);
     assert_eq!(parse_range("bytes=100-200", 100), None);
     assert_eq!(parse_range("items=0-1", 100), None);
+  }
+
+  fn picture(width: u32, height: u32, frames: usize) -> Arc<RenderImage> {
+    let frame = image::Frame::new(image::RgbaImage::new(width, height));
+    Arc::new(RenderImage::new(vec![frame; frames]))
+  }
+
+  #[test]
+  fn a_still_original_never_replaces_a_playing_stand_in() {
+    let (still, playing) = (picture(8, 8, 1), picture(4, 4, 2));
+    let shown = |full: &Arc<RenderImage>, stand_in: &Arc<RenderImage>| {
+      best_image(Some(full.clone()), Some(stand_in.clone())).expect("an image")
+    };
+    assert!(Arc::ptr_eq(&shown(&still, &playing), &playing));
+    assert!(Arc::ptr_eq(&shown(&playing, &still), &playing));
+    let larger = picture(8, 8, 2);
+    assert!(Arc::ptr_eq(&shown(&larger, &playing), &larger));
+    let other = picture(4, 4, 1);
+    assert!(Arc::ptr_eq(&shown(&still, &other), &still));
+  }
+
+  #[test]
+  fn only_a_full_size_animation_stands_for_the_original() {
+    let mut gif = att(AttachmentKind::Image, "a.gif", "image/gif");
+    assert!(!plays_in_full(&picture(8, 6, 2), &gif), "the original's size is unknown");
+    (gif.width, gif.height) = (Some(8), Some(6));
+    assert!(plays_in_full(&picture(8, 6, 2), &gif));
+    assert!(!plays_in_full(&picture(4, 3, 2), &gif), "downscaled");
+    assert!(!plays_in_full(&picture(8, 6, 1), &gif), "a still");
   }
 
   #[test]

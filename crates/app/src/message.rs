@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::emoji_font;
 use crate::emoji_picker;
 use crate::forward;
-use crate::images::Images;
+use crate::images::{self, Images};
 use crate::menu::{self, MenuItem};
 use crate::receipt_logic;
 use crate::settings::{MessageStyle, Settings};
@@ -362,11 +362,11 @@ fn sent_rows(messages: &[Arc<Message>], rows: &[Row], me_id: &str) -> Vec<receip
 }
 
 /// What the New line says: that what follows is new, and when it is so, that it mentions the user.
-const fn new_label(mention: bool) -> &'static str {
+fn new_label(mention: bool) -> &'static str {
   if mention {
-    "New · mentions you"
+    tr!("conversation.new_mention")
   } else {
-    "New"
+    tr!("conversation.new")
   }
 }
 
@@ -551,7 +551,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   // Comfortable layout: the user's own messages sit on the right, with only their time above.
   let aside = row.own && cx.global::<Settings>().message_style == MessageStyle::Comfortable;
   let name = if row.own {
-    "You".to_string()
+    tr!("common.you").to_string()
   } else {
     msg.sender_name.clone()
   };
@@ -668,7 +668,12 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     if has_text {
       bubble = bubble.child(rich_text(row, &prepared, ctx));
       if msg.edited {
-        bubble = bubble.child(div().text_size(FONT_XS).text_color(rgb(MUTED)).child("(edited)"));
+        bubble = bubble.child(
+          div()
+            .text_size(FONT_XS)
+            .text_color(rgb(MUTED))
+            .child(tr!("conversation.edited")),
+        );
       }
     }
     bubble_at = Some(body.len());
@@ -749,7 +754,7 @@ fn push_extras(
         .text_size(FONT_XS)
         .text_color(rgb(MUTED))
         .child(icon(Icon::Star, 11., MUTED))
-        .child("Starred")
+        .child(tr!("common.starred"))
         .into_any_element(),
     );
   }
@@ -765,7 +770,7 @@ fn push_extras(
       div()
         .text_size(FONT_SM)
         .text_color(rgb(RED))
-        .child("Not sent")
+        .child(tr!("conversation.not_sent"))
         .into_any_element(),
     );
   }
@@ -830,22 +835,18 @@ const IRC_NICK_CHARS: (usize, usize) = (3, 14);
 /// How wide one character of the monospaced font is at the IRC style's text size, a little over most fonts' 0.6 em.
 const IRC_CHAR: f32 = 8.;
 
-/// The IRC style's time, as WeeChat writes it: the clock time, never `now` or minutes, with the hour zero-padded so
-/// every time has the same length. `01:50 PM`, or `13:50` on a 24-hour clock when `h24`.
+/// IRC shows a zero-padded clock time, never a relative time.
 fn irc_clock(time: Micros, h24: bool) -> String {
-  let at = util::local(time);
-  if h24 {
-    at.strftime("%H:%M").to_string()
-  } else {
-    at.strftime("%I:%M %p").to_string()
-  }
+  crate::dates::irc_time(util::local(time).time(), h24)
 }
 
-/// Width of the IRC style's time column: the length of every time `irc_clock` writes (`12:59 PM`, or `23:59` when
-/// `h24`) in the monospaced font.
+/// The clock column fits the longer of the locale's two day period markers. The locale is fixed at launch.
 fn irc_time_width(h24: bool) -> f32 {
-  let chars: u8 = if h24 { 5 } else { 8 };
-  f32::from(chars) * IRC_CHAR
+  static TWELVE_HOUR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+    let width = |time| crate::dates::irc_time(time, false).chars().map(|_| IRC_CHAR).sum::<f32>();
+    width(jiff::civil::Time::midnight()).max(width(jiff::civil::Time::constant(12, 0, 0, 0)))
+  });
+  if h24 { 5. * IRC_CHAR } else { *TWELVE_HOUR }
 }
 
 /// The width of the IRC style's sender column for `rows`: room for the longest sender's name, so short names do not
@@ -856,10 +857,17 @@ pub fn irc_nick_width(rows: &[Row], cache: &std::cell::Cell<(usize, f32)>) -> f3
     return width;
   }
   let (least, most) = IRC_NICK_CHARS;
+  let own = tr!("common.you").chars().count();
   let chars = rows
     .iter()
     .filter(|row| !row.msg.system)
-    .map(|row| row.msg.sender_name.chars().count())
+    .map(|row| {
+      if row.own {
+        own
+      } else {
+        row.msg.sender_name.chars().count()
+      }
+    })
     .max()
     .unwrap_or(least)
     .clamp(least, most);
@@ -945,7 +953,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
 
   // The user's own messages carry their name, in the accent color; someone else's name opens the chat with them.
   let name = if row.own && msg.sender_name.is_empty() {
-    "You".to_string()
+    tr!("common.you").to_string()
   } else {
     msg.sender_name.clone()
   };
@@ -1007,7 +1015,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
       // The mark has a line of its own under the text, which keeps the text free to wrap at the column's edge.
       text = text.child(rich);
       if msg.edited {
-        text = text.child(div().text_color(rgb(MUTED)).child("(edited)"));
+        text = text.child(div().text_color(rgb(MUTED)).child(tr!("conversation.edited")));
       }
     }
     text_at = Some(body.len());
@@ -1260,19 +1268,23 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
     },
   ));
   if row.own && !msg.text.trim().is_empty() {
-    tools = tools.child(tool(id(PART_EDIT), Icon::Pencil).tooltip(hint("Edit")).on_click(act(Act::Edit)));
+    tools = tools.child(
+      tool(id(PART_EDIT), Icon::Pencil)
+        .tooltip(hint(tr!("common.edit")))
+        .on_click(act(Act::Edit)),
+    );
   }
   if ctx.open_thread.is_some() {
     if ctx.threads {
       tools = tools.child(
         tool(id(PART_THREAD_TOOL), Icon::Spool)
-          .tooltip(hint("Reply in thread"))
+          .tooltip(hint(tr!("conversation.reply_thread")))
           .on_click(act(Act::Thread)),
       );
     }
     tools = tools.child(
       tool(id(PART_QUOTE), Icon::Reply)
-        .tooltip(hint("Quote in reply"))
+        .tooltip(hint(tr!("conversation.quote")))
         .on_click(act(Act::Quote)),
     );
   }
@@ -1284,24 +1296,28 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
       // thread panel too.
       let forwarded = target.clone();
       let mut items = vec![
-        MenuItem::new("Forward message", move |window, cx| {
+        MenuItem::new(tr!("conversation.forward"), move |window, cx| {
           forward::show(forwarded.clone(), window, cx)
         })
         .icon(Icon::Forward),
       ];
       if !target.text.trim().is_empty() {
         let msg = target.clone();
-        items.push(MenuItem::new("Copy Text", move |_, cx| {
+        items.push(MenuItem::new(tr!("conversation.copy_text"), move |_, cx| {
           cx.write_to_clipboard(ClipboardItem::new_string(msg.text.clone()));
         }));
       }
       if !target.pending {
         let (actor, msg) = (actor.clone(), target.clone());
-        items.push(MenuItem::new("Mark as unread", move |window, cx| {
+        items.push(MenuItem::new(tr!("conversation.mark_unread"), move |window, cx| {
           actor(Act::MarkUnread, &msg, window, cx)
         }));
         let (core, msg) = (core.clone(), target.clone());
-        let label = if msg.starred { "Unstar" } else { "Star" };
+        let label = if msg.starred {
+          tr!("conversation.unstar")
+        } else {
+          tr!("conversation.star")
+        };
         items.push(MenuItem::new(label, move |_, _| {
           core.send(Command::Star {
             group: msg.group.clone(),
@@ -1314,16 +1330,16 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
       if own {
         let (core, msg, at) = (core.clone(), target.clone(), event.position);
         // Deleting is for everyone and cannot be undone: a second menu asks first.
-        items.push(MenuItem::new("Delete...", move |window, cx| {
+        items.push(MenuItem::new(tr!("conversation.delete_prompt"), move |window, cx| {
           let (core, msg) = (core.clone(), msg.clone());
           window.defer(cx, move |window, cx| {
-            let delete = MenuItem::new("Delete for everyone", move |_, _| {
+            let delete = MenuItem::new(tr!("conversation.delete_for_everyone"), move |_, _| {
               core.send(Command::Delete {
                 group: msg.group.clone(),
                 message_id: msg.id.clone(),
               });
             });
-            menu::show(at, vec![delete, MenuItem::new("Cancel", |_, _| {})], window, cx);
+            menu::show(at, vec![delete, MenuItem::new(tr!("common.cancel"), |_, _| {})], window, cx);
           });
         }));
       }
@@ -1333,11 +1349,7 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
 }
 
 fn reply_label(count: usize) -> String {
-  if count == 1 {
-    "1 reply".into()
-  } else {
-    format!("{count} replies")
-  }
+  trn!("conversation.replies", count)
 }
 
 /// `N replies · time` under a thread starter, with `M new` between them while replies are new to the user, and the
@@ -1370,7 +1382,7 @@ fn thread_footer(row: &Row, info: ThreadInfo, open: Opener) -> AnyElement {
         div()
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(ACCENT))
-          .child(format!("{} new", info.new)),
+          .child(trn!("conversation.new_replies", info.new)),
       )
     })
     .child(div().child("·"))
@@ -2058,7 +2070,7 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
   if att.kind == AttachmentKind::LinkPreview {
     return link_card(msg, i, att, id, bubble, ctx, cx);
   }
-  if let (AttachmentKind::Image, Some(thumb)) = (att.kind, att.thumb_url.as_deref()) {
+  if att.kind == AttachmentKind::Image && att.thumb_url.is_some() {
     let (w, h) = fit(att.width, att.height, THUMB_MAX, 320.);
     let (open, menu_msg, menu_core) = (msg.clone(), msg.clone(), ctx.core.clone());
     let mut frame = div()
@@ -2075,8 +2087,8 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
           viewer::image_menu(&menu_core, att, event.position, window, cx);
         }
       });
-    if let Some(image) = ctx.images.thumb(thumb, w.max(h), ctx.scale, cx) {
-      frame = frame.child(img(image).size_full().rounded(RADIUS_LG).object_fit(ObjectFit::Cover));
+    if let Some(image) = ctx.images.attachment(att, w.max(h), ctx.scale, cx) {
+      frame = frame.child(images::media(image).size_full().rounded(RADIUS_LG).object_fit(ObjectFit::Cover));
     }
     return frame.into_any_element();
   }
@@ -2097,7 +2109,8 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
 }
 
 /// A link's preview, drawn as a second bubble of its message so it reads as part of it: the page's image at its
-/// own proportions, then its title and domain. The whole card opens the link; hovering shows the full address.
+/// own proportions, then its title and domain. The whole card opens the link, except a playing picture, which opens
+/// in the viewer; hovering shows the full address.
 fn link_card(
   msg: &Arc<Message>,
   i: usize,
@@ -2112,9 +2125,15 @@ fn link_card(
   let (image_w, image_h) = fit(att.width, att.height, 400., 300.);
   let card_w = image_w.max(280.);
   let (open, address) = (msg.clone(), msg.clone());
-  let image = att.thumb_url.as_deref().map(|thumb| {
+  let picture = att
+    .thumb_url
+    .as_deref()
+    .and_then(|thumb| ctx.images.thumb(thumb, image_w.max(image_h), ctx.scale, cx));
+  let plays = picture.as_ref().is_some_and(|image| image.frame_count() > 1);
+  let image = att.thumb_url.is_some().then(|| {
     let (menu_msg, menu_core) = (msg.clone(), ctx.core.clone());
     let mut frame = h_flex()
+      .id("picture")
       .w_full()
       .h(px(image_h))
       .justify_center()
@@ -2125,10 +2144,14 @@ fn link_card(
           viewer::image_menu(&menu_core, att, event.position, window, cx);
         }
       });
-    if let Some(image) = ctx.images.thumb(thumb, image_w.max(image_h), ctx.scale, cx) {
+    if plays {
+      let open = msg.clone();
+      frame = frame.on_click(move |_, window, cx| open_attachment(&open, i, window, cx));
+    }
+    if let Some(image) = picture {
       // An explicit size: with `size_full` the image's own aspect ratio sets its height.
       frame = frame.child(
-        img(image)
+        images::media(image)
           .w(px(image_w))
           .h(px(image_h))
           .flex_shrink_0()
@@ -2139,7 +2162,40 @@ fn link_card(
   });
   let domain = link_domain(&att.url);
   let title = (!att.name.is_empty() && att.name != domain).then(|| att.name.clone());
-  v_flex()
+  let open_link = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+    if let Some(att) = open.attachments.get(i) {
+      cx.open_url(&att.url);
+    }
+  };
+  let source = v_flex()
+    .id("source")
+    .px_3p5()
+    .py_2p5()
+    .gap_1()
+    .children(title.map(|title| {
+      div()
+        .text_size(FONT_LG)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
+        .line_clamp(2)
+        .group_hover(GROUP, |title| title.text_color(rgb(ACCENT)))
+        .child(title)
+    }))
+    .child(
+      h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(icon(Icon::ExternalLink, 12., MUTED))
+        .child(
+          div()
+            .min_w_0()
+            .text_size(FONT_SM)
+            .text_color(rgb(MUTED))
+            .truncate()
+            .child(domain),
+        ),
+    );
+  let card = v_flex()
     .id(id)
     .group(GROUP)
     .w(px(card_w))
@@ -2150,43 +2206,14 @@ fn link_card(
     .tooltip(move |window, cx| {
       let url = address.attachments.get(i).map_or_default(|att| att.url.clone());
       Tooltip::new(url).build(window, cx)
-    })
-    .on_click(move |_, _, cx| {
-      if let Some(att) = open.attachments.get(i) {
-        cx.open_url(&att.url);
-      }
-    })
-    .children(image)
-    .child(
-      v_flex()
-        .px_3p5()
-        .py_2p5()
-        .gap_1()
-        .children(title.map(|title| {
-          div()
-            .text_size(FONT_LG)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(TEXT))
-            .line_clamp(2)
-            .group_hover(GROUP, |title| title.text_color(rgb(ACCENT)))
-            .child(title)
-        }))
-        .child(
-          h_flex()
-            .gap_1p5()
-            .items_center()
-            .child(icon(Icon::ExternalLink, 12., MUTED))
-            .child(
-              div()
-                .min_w_0()
-                .text_size(FONT_SM)
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(domain),
-            ),
-        ),
-    )
-    .into_any_element()
+    });
+  // Beside a playing picture only the text opens the link, so a click on the picture never reaches the browser.
+  let (card, source) = if plays {
+    (card, source.on_click(open_link))
+  } else {
+    (card.on_click(open_link), source)
+  };
+  card.children(image).child(source).into_any_element()
 }
 
 /// The host a link points at, without `www.`, as the card's second line.
@@ -2245,7 +2272,7 @@ fn video_tile(msg: &Arc<Message>, i: usize, att: &Attachment, id: ElementId, ctx
         .text_size(FONT_SM)
         .text_color(gpui_kit::rgb(0xffffff))
         .child(if att.name.is_empty() {
-          "Video".to_string()
+          tr!("conversation.video").to_string()
         } else {
           att.name.clone()
         }),
@@ -2298,7 +2325,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
             .text_size(FONT_LG)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
-            .child("Video meeting"),
+            .child(tr!("conversation.meeting")),
         )
         .child(div().truncate().text_size(FONT_SM).text_color(rgb(MUTED)).child(code)),
     )
@@ -2312,7 +2339,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
         .text_size(FONT_MD)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(BG))
-        .child("Join"),
+        .child(tr!("conversation.join")),
     )
     .into_any_element()
 }
@@ -2440,7 +2467,11 @@ fn card_view(card: &Card, msg: &Arc<Message>, ctx: &MsgCtx, cx: &App, ix: usize)
           .rounded_full()
           .border_1()
           .border_color(rgb(BORDER))
-          .child(button.label.clone());
+          .child(if button.label.is_empty() {
+            SharedString::from(tr!("common.open"))
+          } else {
+            SharedString::from(button.label.clone())
+          });
         let pressable = |pill: Stateful<Div>| {
           pill
             .text_color(rgb(ACCENT))
@@ -2666,7 +2697,7 @@ fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, msg: &Message, ix:
   };
   let tip = tip.child(div().text_size(REACTORS_EMOJI).line_height(REACTORS_EMOJI * 1.25).child(face));
   match reactors.read(cx).of(&msg.id, reaction) {
-    Some(Answer::Waiting) => tip.child(div().text_color(rgb(MUTED)).child("Loading…")),
+    Some(Answer::Waiting) => tip.child(div().text_color(rgb(MUTED)).child(tr!("common.loading"))),
     Some(Answer::People(users)) => tip.children(users.iter().map(|user| {
       h_flex()
         .gap_2()
@@ -2888,6 +2919,7 @@ mod tests {
       sender_name: sender.into(),
       sender_avatar: None,
       text: id.into(),
+      notice: None,
       spans: Vec::new(),
       time,
       update_time: 0,
@@ -2911,6 +2943,7 @@ mod tests {
 
   #[test]
   fn reply_label_plural() {
+    assert_eq!(super::reply_label(0), "0 replies");
     assert_eq!(super::reply_label(1), "1 reply");
     assert_eq!(super::reply_label(2), "2 replies");
   }
@@ -3062,6 +3095,7 @@ mod tests {
           Arc::new(Message {
             topic_id: if reply { "m0".into() } else { id.clone() },
             text: id.clone(),
+            notice: None,
             id,
             reply,
             thread_summary: None,
@@ -3128,6 +3162,7 @@ mod tests {
         sender_name: sender.into(),
         sender_avatar: None,
         text: id.into(),
+        notice: None,
         spans: Vec::new(),
         time: 0,
         update_time: 0,
@@ -3171,6 +3206,7 @@ mod tests {
       sender_name: "you".into(),
       sender_avatar: None,
       text: id.into(),
+      notice: None,
       spans: Vec::new(),
       time,
       update_time: 0,

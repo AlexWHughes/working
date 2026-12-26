@@ -4,6 +4,13 @@ App code that makes up for something a dependency does not do yet. Each entry st
 
 An entry lists what the workaround does, why the feature is needed, where the code lives, and the upstream change that would remove it.
 
+## GPUI Kit Git pin for localized date pickers
+
+- **What:** `gpui-kit` and `gpui-webview` use the same Git revision instead of numbered crates.io releases.
+- **Why:** Calendar and Meet use `DatePickerState::date_formatter` to display dates in the selected language. GPUI Kit merged [#5108](https://github.com/longbridge/gpui-kit/pull/5108) after 1.1.0.
+- **Where:** the workspace dependencies in [Cargo.toml](../Cargo.toml), the resolved sources in [Cargo.lock](../Cargo.lock), and the `allow-git` exception in [deny.toml](../deny.toml).
+- **Remove when:** on the next GPUI Kit update, check that the [published crate](https://crates.io/crates/gpui-kit) includes `DatePickerState::date_formatter`. Once it does, replace `git` and `rev` with `version` for both crates, keep their feature flags, remove the Git exception, and regenerate `Cargo.lock` with Cargo. Run `just check` and change dates in both Calendar and Meet in `just demo` with Brazilian Portuguese selected. Then delete this entry and its [automatic to-do](../AGENTS.md#automatic-to-dos).
+
 ## Padding around mention highlights
 
 - **What:** a narrow no-break space (U+202F) goes inside both ends of every mention's highlight. A regular space goes outside a mention when a letter or digit touches it ("up@Jordan") and between two mentions that touch. Every highlight, font, and link range is shifted to match.

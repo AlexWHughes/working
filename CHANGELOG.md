@@ -2,6 +2,14 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.30.0 - 2026-12-25
+
+- **Use Working in English or Brazilian Portuguese.** Working follows your system language by default. To switch, open Settings > Appearance > Language, choose a language, then restart Working. Your messages, email subjects, and event titles stay as written.
+- Dates and the first day of the week in Calendar follow your regional settings. Working respects your computer's 12- or 24-hour clock.
+- **GIFs play in Chat.** Watch GIF attachments in the conversation or open them in the image viewer.
+- Link previews can play animated GIFs and WebP images. Click the animation to see it in Working, or click the title to open the page in your browser.
+- After updating, open Working once while online to reload your conversation list, Chat history, and inbox for offline use.
+
 ## 0.29.0 - 2026-12-22
 
 - **Play voice messages right in Chat.** Pause, jump to any point, change the speed, or download the recording. Audio attachments also play right in Mail.
