@@ -13,9 +13,14 @@ use gpui_kit::*;
 use crate::theme::{
   BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, TEXT, control_fill, mono, rgb,
 };
-use crate::ui::{Icon, icon, plain_button, primary_button};
+use crate::ui::{Icon, icon, plain_button, primary_button, steady_label};
 
 const WIDTH: f32 = 560.0;
+const LINE_HEIGHT: f32 = 18.;
+/// Two lines fit the Hermes token instructions at the dialog's inner width.
+const NOTE_HEIGHT: f32 = 2. * LINE_HEIGHT;
+/// Three lines fit the `OpenClaw` command with its JSON headers inside the padded setup box.
+const SETUP_HEIGHT: f32 = 3. * LINE_HEIGHT;
 
 /// An agent harness the server can be added to, in the order the select lists them. Each setup is user-wide: the
 /// server reaches every project.
@@ -173,6 +178,13 @@ impl AgentDialog {
 
 impl Render for AgentDialog {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let copy = tr!("common.copy");
+    let copied = tr!("settings.copied");
+    let (shown, other) = if self.copied {
+      (copied, copy)
+    } else {
+      (copy, copied)
+    };
     let surface = div()
       .absolute()
       .top_0()
@@ -248,6 +260,8 @@ impl Render for AgentDialog {
               )
               .child(
                 div()
+                  .h(px(NOTE_HEIGHT))
+                  .line_height(px(LINE_HEIGHT))
                   .text_size(FONT_SM)
                   .text_color(rgb(MUTED))
                   .child(self.harness.note()),
@@ -259,7 +273,14 @@ impl Render for AgentDialog {
                   .bg(control_fill())
                   .font_family(mono())
                   .text_size(FONT_SM)
-                  .child(self.harness.setup(self.reach, "<token>")),
+                  .line_height(px(LINE_HEIGHT))
+                  .child(
+                    div()
+                      .id("agent-setup")
+                      .h(px(SETUP_HEIGHT))
+                      .overflow_y_scroll()
+                      .child(self.harness.setup(self.reach, "<token>")),
+                  ),
               ),
           )
           .child(
@@ -274,7 +295,7 @@ impl Render for AgentDialog {
               .border_color(rgb(BORDER))
               .child(plain_button("agent-dismiss", tr!("common.close")).on_click(cx.listener(|_, _, _, cx| cx.emit(AgentEvent::Close))))
               .child(
-                primary_button("agent-copy", if self.copied { tr!("settings.copied") } else { tr!("common.copy") }, true)
+                primary_button("agent-copy", steady_label(shown, other), true)
                   .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
               ),
           ),

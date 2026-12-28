@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gchat_core::{Command, User};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,7 +22,7 @@ use crate::store::{SpaceAsk, Store};
 use crate::theme::{
   BORDER, FIELD, FONT_SM, FONT_TITLE, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT, rgb,
 };
-use crate::ui::{Icon, avatar, icon, plain_button, primary_button};
+use crate::ui::{Icon, avatar, icon, plain_button, primary_button, steady_label};
 
 /// The narrowest and the widest the dialog gets as the window's size changes (`modal_size`); its height follows its
 /// content.
@@ -240,12 +241,20 @@ impl SectionDialog {
   /// The new space's emoji button and name field, then its people as chips with Add people.
   fn space_fields(&self, cx: &Context<Self>) -> Div {
     let images = self.store.read(cx).images.clone();
-    let mut chips = h_flex().gap_1().flex_wrap().items_center();
+    let mut chips = h_flex()
+      .id("space-people-chips")
+      .gap_1()
+      .flex_1()
+      .min_w_0()
+      .h(px(CHIP))
+      .overflow_x_scroll();
     for (ix, user) in self.people.iter().enumerate() {
       let id = user.id.clone();
       chips = chips.child(
         h_flex()
           .h(px(CHIP))
+          .flex_shrink_0()
+          .whitespace_nowrap()
           .pl_1()
           .pr_2()
           .gap_1()
@@ -266,10 +275,15 @@ impl SectionDialog {
           ),
       );
     }
-    chips = chips.child(
-      plain_button("space-people", tr!("details.add_people"))
-        .on_click(cx.listener(|this, _, window, cx| this.pick_people(window, cx))),
-    );
+    let people = h_flex()
+      .gap_1()
+      .items_center()
+      .child(
+        plain_button("space-people", tr!("details.add_people"))
+          .flex_shrink_0()
+          .on_click(cx.listener(|this, _, window, cx| this.pick_people(window, cx))),
+      )
+      .child(chips);
     let emoji = div()
       .id("space-emoji")
       .size(px(34.))
@@ -296,7 +310,7 @@ impl SectionDialog {
           .child(emoji)
           .child(field().flex_1().child(Input::new(&self.name).appearance(false).bordered(false))),
       ))
-      .child(labeled(tr!("details.optional_people"), chips))
+      .child(labeled(tr!("details.optional_people"), people))
   }
 }
 
@@ -313,10 +327,17 @@ impl Render for SectionDialog {
     };
     let waiting = self.creating;
     let enabled = !waiting && self.typed(cx).is_some();
-    let label = if waiting {
-      tr!("details.creating")
+    let label = if ask == Ask::CreateSpace {
+      let create = ask.action();
+      let creating = tr!("details.creating");
+      let (shown, other) = if waiting {
+        (creating, create)
+      } else {
+        (create, creating)
+      };
+      steady_label(shown, other).into_any_element()
     } else {
-      ask.action()
+      ask.action().into_any_element()
     };
     let fields = match ask {
       Ask::CreateSpace => self.space_fields(cx),
@@ -362,8 +383,24 @@ impl Render for SectionDialog {
               .child(ask.title()),
           )
           .child(div().px_5().pb_4().child(fields))
-          .when_some(failed, |dialog, failed| {
-            dialog.child(div().px_5().pb_3().text_size(FONT_SM).text_color(rgb(RED)).child(failed))
+          .when(ask == Ask::CreateSpace, |dialog| {
+            dialog.child(
+              div().px_5().pb_3().child(
+                div()
+                  .id("space-error")
+                  .h(px(18.))
+                  .line_height(px(18.))
+                  .text_size(FONT_SM)
+                  .text_color(rgb(RED))
+                  .truncate()
+                  .when_some(failed, |line, message| {
+                    let message = SharedString::from(message);
+                    line
+                      .child(message.clone())
+                      .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
+                  }),
+              ),
+            )
           })
           .child(
             h_flex()

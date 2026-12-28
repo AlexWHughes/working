@@ -465,7 +465,7 @@ impl RootView {
       cx.observe(&section_dialog, |_, _, cx| cx.notify()),
       cx.observe(&emoji, |_, _, cx| cx.notify()),
       cx.observe(&composer, |_, _, cx| cx.notify()),
-      // Mail's labels popover is one of them.
+      // Mail’s toolbar popovers cover the panel too.
       cx.observe(&mail, |_, _, cx| cx.notify()),
       // Meet's "Schedule in Google Calendar" opens the calendar's editor.
       cx.subscribe_in(&meet, window, |this, _, event: &MeetEvent, window, cx| {
@@ -1227,7 +1227,7 @@ impl RootView {
       || self.viewer.read(cx).is_open()
       || self.emoji.read(cx).is_open()
       || self.composer.read(cx).is_open()
-      || self.mail.read(cx).labels_open
+      || self.mail.read(cx).menu.is_some()
   }
 
   /// The open conversation's thread as a pop-up over the window, when one is open and the setting asks for that.

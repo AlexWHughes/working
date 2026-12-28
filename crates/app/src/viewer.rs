@@ -1061,9 +1061,11 @@ impl Viewer {
         let actual = div()
           .id("zoom-100")
           .h(px(36.))
-          .px_2()
+          .w_16() // Space for 1600%, the largest zoom at full-size fit.
+          .flex_shrink_0()
           .flex()
           .items_center()
+          .justify_center()
           .rounded_full()
           .cursor_pointer()
           .text_size(FONT_SM)

@@ -27,7 +27,7 @@ use crate::theme::{
   ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT,
   control_fill, data_color, rgb,
 };
-use crate::ui::{Icon, icon, plain_button, primary_button, switch};
+use crate::ui::{Icon, icon, plain_button, primary_button, steady_label, switch};
 
 const WIDTH: f32 = 580.0;
 /// People offered under the guests field.
@@ -877,9 +877,9 @@ impl EventEditor {
   fn footer(&self, cx: &Context<Self>) -> Div {
     let notify = self.notify;
     let label = if self.saving {
-      tr!("calendar.saving")
+      steady_label(tr!("calendar.saving"), tr!("common.save"))
     } else {
-      tr!("common.save")
+      steady_label(tr!("common.save"), tr!("calendar.saving"))
     };
     h_flex()
       .h(px(56.))

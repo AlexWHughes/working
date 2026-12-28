@@ -684,19 +684,14 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   // Only the message under the pointer has one, and it swallows the pointer: the row beneath it does not
   // count as pointed at, so two toolbars never show together. It always sits on its bubble, which on a row
   // that starts a run puts it over the sender's name while the pointer is there.
-  if let Some(tools) = floating_tools(row, ctx) {
+  if let Some(tools) = floating_tools(row, ctx, aside) {
     // Where the first bubble starts: below the name or time line of a row that starts a run.
     let bubble_top = match (row.head, aside) {
       (true, false) => 24.,
       (true, true) => 19.,
       (false, _) => 0.,
     };
-    content = content.child(
-      tools
-        .top(px(bubble_top - 26.))
-        .when(aside, |tools| tools.right(px(12.)))
-        .when(!aside, |tools| tools.left(px(12.))),
-    );
+    content = content.child(tools.top(px(bubble_top - 26.)));
   }
   let (act, entered) = (ctx.act.clone(), msg.clone());
   let out = out.child(
@@ -801,10 +796,10 @@ fn place_readers(
   content
 }
 
-/// The reactions and toolbar that float over the message under the pointer, unplaced: `None` on any other message and
+/// The reactions and toolbar that float over the message under the pointer: `None` on any other message and
 /// on one still going out or failed. It swallows the pointer, and leaving it lets the conversation check what is
 /// pointed at.
-fn floating_tools(row: &Row, ctx: &MsgCtx) -> Option<Stateful<Div>> {
+fn floating_tools(row: &Row, ctx: &MsgCtx, right: bool) -> Option<Stateful<Div>> {
   let msg = &row.msg;
   if msg.pending || msg.failed || ctx.hovered != Some(msg.id.as_str()) {
     return None;
@@ -814,6 +809,9 @@ fn floating_tools(row: &Row, ctx: &MsgCtx) -> Option<Stateful<Div>> {
     h_flex()
       .id((row.id.clone(), PART_TOOLS))
       .absolute()
+      // Keep quick reactions at the anchored edge so Edit grows the bar away from them.
+      .when(right, |tools| tools.right(px(12.)).flex_row_reverse())
+      .when(!right, |tools| tools.left(px(12.)))
       .gap_1()
       .occlude()
       .on_hover(move |hovered, window, cx| {
@@ -823,7 +821,7 @@ fn floating_tools(row: &Row, ctx: &MsgCtx) -> Option<Stateful<Div>> {
         }
       })
       .child(quick_reactions(msg, &row.id, ctx.core))
-      .child(toolbar(row, ctx)),
+      .child(toolbar(row, ctx, right)),
   )
 }
 
@@ -1013,8 +1011,8 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let (attachment_at, card_at) = push_extras(&mut body, row, BUBBLE, ctx, cx);
   column = place_readers(column, body, [text_at, attachment_at, card_at], true, row, ctx, cx);
   // Over the right end of the row above, clear of the sender and the start of the text.
-  if let Some(tools) = floating_tools(row, ctx) {
-    column = column.child(tools.top(px(-26.)).right(px(12.)));
+  if let Some(tools) = floating_tools(row, ctx, true) {
+    column = column.child(tools.top(px(-26.)));
   }
 
   let (act, entered) = (ctx.act.clone(), msg.clone());
@@ -1158,7 +1156,7 @@ fn readers_group(row: &Row, ctx: &MsgCtx, cx: &App) -> Option<Stateful<Div>> {
   )
 }
 
-/// The reactions one click away, left of the toolbar.
+/// The reactions one click away, beside the toolbar.
 fn quick_reactions(msg: &Arc<Message>, id: &SharedString, core: &Core) -> Div {
   let mut pill = h_flex()
     .flex_shrink_0()
@@ -1212,8 +1210,8 @@ fn forwarded_from(from: &str) -> Div {
     .child(div().min_w_0().truncate().child(emoji_font::text(from.to_owned())))
 }
 
-/// The buttons that float over a message under the pointer: react, edit, reply in thread, quote, more.
-fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
+/// The buttons that float over a message, with Edit at the free end.
+fn toolbar(row: &Row, ctx: &MsgCtx, right: bool) -> Div {
   let msg = &row.msg;
   let id = |part: usize| ElementId::from((row.id.clone(), part));
   let act = |what: Act| {
@@ -1228,6 +1226,15 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
     .border_1()
     .border_color(rgb(BORDER));
 
+  let editable = row.own && !msg.text.trim().is_empty();
+  let edit = || {
+    tool(id(PART_EDIT), Icon::Pencil)
+      .tooltip(hint(tr!("common.edit")))
+      .on_click(act(Act::Edit))
+  };
+  if right && editable {
+    tools = tools.child(edit());
+  }
   let (core, reacting) = (ctx.core.clone(), msg.clone());
   tools = tools.child(tool(id(PART_REACT), Icon::SmilePlus).on_mouse_down(
     MouseButton::Left,
@@ -1256,13 +1263,6 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
       menu::show_strip(event.position, choices, window, cx);
     },
   ));
-  if row.own && !msg.text.trim().is_empty() {
-    tools = tools.child(
-      tool(id(PART_EDIT), Icon::Pencil)
-        .tooltip(hint(tr!("common.edit")))
-        .on_click(act(Act::Edit)),
-    );
-  }
   if ctx.open_thread.is_some() {
     if ctx.threads {
       tools = tools.child(
@@ -1279,7 +1279,7 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
   }
 
   let (core, own, target, actor) = (ctx.core.clone(), row.own, msg.clone(), ctx.act.clone());
-  tools.child(
+  tools = tools.child(
     tool(id(PART_MORE), Icon::More).on_mouse_down(MouseButton::Left, move |event, window, cx| {
       // First, as Google Chat lists it after its own quote entry. Any message can go to another conversation: one of a
       // thread panel too.
@@ -1334,7 +1334,8 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
       }
       menu::show(event.position, items, window, cx);
     }),
-  )
+  );
+  tools.when(!right && editable, |tools| tools.child(edit()))
 }
 
 fn reply_label(count: usize) -> String {

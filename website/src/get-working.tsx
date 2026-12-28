@@ -3,7 +3,7 @@ import { Icon } from "./icons";
 import { href, site } from "./site";
 
 const systems = [
-  { name: "macOS", icon: "apple", path: "/mac/", file: "DMG for Apple silicon and Intel" },
+  { name: "macOS", icon: "apple", path: "/mac/", file: "DMG for Apple silicon" },
   { name: "Windows", icon: "windows", path: "/windows/", file: "EXE for x64 and Arm64" },
   { name: "Linux", icon: "linux", path: "/linux/", file: "AppImage for x86_64 and aarch64" },
 ] as const;

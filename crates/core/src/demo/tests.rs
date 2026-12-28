@@ -5,9 +5,9 @@ use super::data::{APPROVE, BUILD_BOT, ME};
 use super::{Action, Demo, Window};
 use crate::mail::SignaturePlace;
 use crate::model::{
-  AttachmentKind, Chip, ChipKind, Command, Event, GroupId, MailAddress, MailBody, MailCompose, MailReply, MailThread,
-  Mailbox, MemberRole, Message, Placement, Quoting, Reaction, ReadReceipt, SectionId, Shortcut, SidebarSection,
-  SpanKind,
+  AttachmentKind, Chip, ChipKind, Command, Event, GroupId, MailAddress, MailBody, MailCategory, MailCompose, MailReply,
+  MailThread, Mailbox, MemberRole, Message, Placement, Quoting, Reaction, ReadReceipt, SectionId, Shortcut,
+  SidebarSection, SpanKind,
 };
 
 fn demo() -> (Demo, flume::Receiver<Event>) {
@@ -1103,7 +1103,12 @@ fn mailboxes_page_by_25_newest_first() {
   assert_eq!(all.len(), 25);
   assert!(more);
   let (all, more) = load_mail(&mut demo, &events, &Mailbox::All, true);
-  assert_eq!(all.len(), 40);
+  assert!(all.iter().any(|thread| thread.id == "demo-mail-snoozed"));
+  assert!(
+    !all
+      .iter()
+      .any(|thread| matches!(thread.id.as_str(), "demo-mail-prize" | "demo-mail-bonus" | "demo-mail-expired"))
+  );
   assert!(!more);
   let (starred, more) = load_mail(&mut demo, &events, &Mailbox::Starred, false);
   assert!(!more);
@@ -1116,6 +1121,49 @@ fn mailboxes_page_by_25_newest_first() {
   let (again, more) = load_mail(&mut demo, &events, &Mailbox::Inbox, false);
   assert_eq!(again.len(), super::mail::PAGE);
   assert!(more);
+}
+
+#[test]
+fn built_in_folders_show_their_threads_and_keep_unsent_mail_out_of_sent() {
+  let (mut demo, events) = demo();
+  for (mailbox, id) in [
+    (Mailbox::Snoozed, "demo-mail-snoozed"),
+    (Mailbox::Important, "demo-mail-launch-copy"),
+    (Mailbox::Scheduled, "demo-mail-scheduled"),
+    (Mailbox::Drafts, "demo-mail-draft"),
+    (Mailbox::Spam, "demo-mail-bonus"),
+    (Mailbox::Trash, "demo-mail-expired"),
+    (Mailbox::Category(MailCategory::Purchases), "demo-mail-coffee-shipped"),
+    (Mailbox::Category(MailCategory::Social), "demo-mail-lunch-thursday"),
+    (Mailbox::Category(MailCategory::Updates), "demo-mail-maintenance"),
+    (Mailbox::Category(MailCategory::Forums), "demo-mail-book-club"),
+    (Mailbox::Category(MailCategory::Promotions), "demo-mail-fieldnotes-112"),
+  ] {
+    let (threads, _) = load_mail(&mut demo, &events, &mailbox, false);
+    assert!(threads.iter().any(|thread| thread.id == id), "{mailbox:?}");
+  }
+  assert!(emails(&mut demo, &events, "demo-mail-draft")[0].draft);
+  let (sent, _) = load_mail(&mut demo, &events, &Mailbox::Sent, false);
+  assert!(
+    !sent
+      .iter()
+      .any(|thread| matches!(thread.id.as_str(), "demo-mail-draft" | "demo-mail-scheduled"))
+  );
+}
+
+#[test]
+fn spam_moves_into_held_trash_with_its_unread_count() {
+  let (mut demo, events) = demo();
+  load_mail(&mut demo, &events, &Mailbox::Inbox, false);
+  load_mail(&mut demo, &events, &Mailbox::Spam, false);
+  load_mail(&mut demo, &events, &Mailbox::Trash, false);
+  let id = "demo-mail-prize";
+  demo.handle(Command::TrashMail { thread: id.into() });
+  let out = drain(&events);
+  assert!(!list_of(&out, &Mailbox::Spam).unwrap().iter().any(|thread| thread.id == id));
+  assert!(list_of(&out, &Mailbox::Trash).unwrap().iter().any(|thread| thread.id == id));
+  assert!(out.iter().any(|event| matches!(event, Event::MailFolderUnread(counts)
+    if counts.contains(&(Mailbox::Spam, 1)) && counts.contains(&(Mailbox::Trash, 1)))));
 }
 
 #[test]
@@ -1436,7 +1484,46 @@ fn archiving_takes_a_thread_out_of_the_inbox_and_back() {
 }
 
 #[test]
-fn trashing_takes_a_thread_out_of_every_list_and_leaves_the_rest() {
+fn restoring_a_thread_replaces_the_source_inbox_and_ordinary_lists() {
+  use crate::model::RestoreFrom;
+
+  for (from, id) in [
+    (RestoreFrom::Trash, "demo-mail-launch-copy"),
+    (RestoreFrom::Spam, "demo-mail-prize"),
+  ] {
+    let (mut demo, events) = demo();
+    for mailbox in [Mailbox::Inbox, Mailbox::All, Mailbox::Important, from.mailbox()] {
+      load_mail(&mut demo, &events, &mailbox, false);
+    }
+    if from == RestoreFrom::Trash {
+      demo.handle(Command::TrashMail { thread: id.into() });
+      drain(&events);
+    }
+    demo.handle(Command::RestoreMail { thread: id.into(), from });
+    let out = drain(&events);
+    assert_eq!(written(&out), Some(Ok(())));
+    assert!(!list_of(&out, &from.mailbox()).unwrap().iter().any(|thread| thread.id == id));
+    for mailbox in [Mailbox::Inbox, Mailbox::All] {
+      assert!(
+        list_of(&out, &mailbox)
+          .unwrap()
+          .iter()
+          .any(|thread| thread.id == id && thread.unread)
+      );
+    }
+    if from == RestoreFrom::Trash {
+      assert!(list_of(&out, &Mailbox::Important).unwrap().iter().any(|thread| thread.id == id));
+      assert_eq!(unread_of(&out), Some(5));
+    } else {
+      assert_eq!(unread_of(&out), Some(6));
+    }
+    assert!(out.iter().any(|event| matches!(event, Event::MailFolderUnread(_))));
+    assert!(!out.iter().any(|event| matches!(event, Event::MailIncoming(_))));
+  }
+}
+
+#[test]
+fn trashing_moves_a_thread_out_of_ordinary_lists_into_trash() {
   let (mut demo, events) = demo();
   load_mail(&mut demo, &events, &Mailbox::Inbox, false);
   load_mail(&mut demo, &events, &Mailbox::Inbox, true);
@@ -1460,6 +1547,8 @@ fn trashing_takes_a_thread_out_of_every_list_and_leaves_the_rest() {
   let (tagged, _) = load_mail(&mut demo, &events, &Mailbox::Label("Label_2".into()), false);
   assert!(!tagged.iter().any(|thread| thread.id == launch));
   assert_ne!(tagged, []);
+  let (trash, _) = load_mail(&mut demo, &events, &Mailbox::Trash, false);
+  assert!(trash.iter().any(|thread| thread.id == launch));
 
   // Trashing it again changes nothing the app holds.
   demo.handle(Command::TrashMail { thread: launch.into() });

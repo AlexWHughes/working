@@ -103,8 +103,12 @@ impl Roster {
         waiting,
         presentation,
       } => {
-        self.waiting.retain(|guest| guest.id.as_ref() != name.as_str());
-        if *waiting {
+        if !*waiting {
+          self.waiting.retain(|guest| guest.id.as_ref() != name.as_str());
+        } else if let Some(guest) = self.waiting.iter_mut().find(|guest| guest.id.as_ref() == name.as_str()) {
+          guest.name = person.clone().into();
+          guest.avatar = picture.clone().into();
+        } else {
           self.waiting.push(Guest {
             id: name.clone().into(),
             name: person.clone().into(),
@@ -362,22 +366,24 @@ mod tests {
   #[test]
   fn a_guest_waits_until_answered() {
     let mut roster = roster();
-    let guest = |here: bool, waiting: bool| Change::Device {
-      name: "spaces/a/devices/9".into(),
-      person: "Morgan Diaz".into(),
+    let guest = |number: u32, person: &str, here: bool, waiting: bool| Change::Device {
+      name: format!("spaces/a/devices/{number}"),
+      person: person.into(),
       picture: String::new(),
       here,
       waiting,
       presentation: false,
     };
-    roster.apply(&guest(false, true));
-    // Told twice, they wait once, and are not in the call.
-    roster.apply(&guest(false, true));
+    roster.apply(&guest(9, "Jordan", false, true));
+    roster.apply(&guest(10, "Riley Brooks", false, true));
+    // A name update keeps the guest in the same spot for admission.
+    roster.apply(&guest(9, "Jordan Park", false, true));
     let names: Vec<_> = roster.waiting().iter().map(|guest| guest.name.as_ref()).collect();
-    assert_eq!(names, ["Morgan Diaz"]);
+    assert_eq!(names, ["Jordan Park", "Riley Brooks"]);
     assert_eq!(roster.people(&[]).len(), 3);
-    // Admitted: in the call, and no longer waiting. Denied would be gone from both.
-    roster.apply(&guest(true, false));
+    roster.apply(&guest(9, "Jordan Park", true, false));
+    assert!(matches!(roster.waiting(), [remaining] if remaining.name.as_ref() == "Riley Brooks"));
+    roster.apply(&guest(10, "Riley Brooks", false, false));
     assert_eq!(roster.waiting(), []);
     assert_eq!(roster.people(&[]).len(), 4);
   }

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use gchat_core::{Command, Core, Event};
+use gchat_core::{Command, Core, Event, MailCategory, Mailbox};
 
 fn main() {
   // Only the core traces: the HTTP stack's debug lines print `Set-Cookie` values.
@@ -90,6 +90,21 @@ fn main() {
     mailbox: gchat_core::Mailbox::Inbox,
     more: false,
   });
+  for mailbox in [
+    Mailbox::Snoozed,
+    Mailbox::Important,
+    Mailbox::Scheduled,
+    Mailbox::Drafts,
+    Mailbox::Spam,
+    Mailbox::Trash,
+    Mailbox::Category(MailCategory::Purchases),
+    Mailbox::Category(MailCategory::Social),
+    Mailbox::Category(MailCategory::Updates),
+    Mailbox::Category(MailCategory::Forums),
+    Mailbox::Category(MailCategory::Promotions),
+  ] {
+    core.send(Command::LoadMail { mailbox, more: false });
+  }
   let mut mail_opened = false;
   let mut label_listed = false;
   // `WORKING_PROBE_MAIL_WRITE=1` (without `WORKING_READONLY`): on the test thread only, found by its exact subject,
@@ -420,6 +435,17 @@ fn main() {
           gchat_core::Mailbox::Starred => "starred",
           gchat_core::Mailbox::Sent => "sent",
           gchat_core::Mailbox::All => "all",
+          Mailbox::Snoozed => "snoozed",
+          Mailbox::Important => "important",
+          Mailbox::Scheduled => "scheduled",
+          Mailbox::Drafts => "drafts",
+          Mailbox::Spam => "spam",
+          Mailbox::Trash => "trash",
+          Mailbox::Category(MailCategory::Purchases) => "purchases",
+          Mailbox::Category(MailCategory::Social) => "social",
+          Mailbox::Category(MailCategory::Updates) => "updates",
+          Mailbox::Category(MailCategory::Forums) => "forums",
+          Mailbox::Category(MailCategory::Promotions) => "promotions",
           gchat_core::Mailbox::Label(_) => "label",
           gchat_core::Mailbox::Search(_) => "search",
         };
@@ -485,6 +511,7 @@ fn main() {
         messages.iter().filter(|message| message.draft).count(),
       ),
       Event::MailUnread(count) => println!("[{at}ms] mail unread: {count}"),
+      Event::MailFolderUnread(counts) => println!("[{at}ms] mail folder counts: {}", counts.len()),
       Event::MailIncoming(_) => println!("[{at}ms] mail incoming"),
       Event::MailFailed(error) => println!("[{at}ms] mail failed: {error}"),
       Event::MailLabels(labels) => {

@@ -32,7 +32,9 @@ Gmail (`src/mail.rs`) is neither the Chat API nor the official Gmail API (that o
 ## `bv` (thread list)
 
 - Request: the captured template with:
-  - `[0][3]` query: `in:inbox`, `is:starred`, `in:sent`, `in:all`, `in:<label id>`, or the search text.
+  - `[0][3]` query: `in:inbox`, `is:starred`, `in:sent`, `in:all`, `in:<label id>`, a built-in folder query below, or the search text.
+  - Snoozed, Important, Scheduled, Drafts, Spam and Trash use `in:snoozed`, `is:important`, `in:scheduled`, `in:drafts`, `in:spam` and `in:trash`.
+  - Categories use `category:purchases`, `category:social`, `category:updates`, `category:forums` and `category:promotions`.
   - `[0][1]` page size (50, as the web client asks).
   - `[0][9]` page index; page `n` starts at thread `n × size`.
 - Later pages can answer a few more threads and overlap, so appending dedupes by id.
@@ -54,6 +56,20 @@ Gmail (`src/mail.rs`) is neither the Chat API nor the official Gmail API (that o
 - A label's unread count is its `[6][0]` row.
 - `in:^x_…` lists a label's threads by id, so names with spaces, slashes, or accents need no escaping.
 - `MailLabels` is sorted by name, case-insensitively.
+- Built-in folders use the unread column of `[6][0]`, not the total or the inbox-only `^sq_ig_i_…` rows. Missing rows carry no count. Snoozed has no confirmed count row.
+
+| Folder | Count row id |
+|---|---|
+| Important | `^io_im` |
+| Scheduled | `^scheduled` |
+| Drafts | `^r` |
+| Spam | `^s` |
+| Trash | `^k` |
+| Purchases | `^assistive_purchase` |
+| Social | `^smartlabel_social` |
+| Updates | `^smartlabel_notification` |
+| Forums | `^smartlabel_group` |
+| Promotions | `^smartlabel_promo` |
 
 ## Threads and messages in `bv`
 
@@ -103,13 +119,17 @@ Gmail (`src/mail.rs`) is neither the Chat API nor the official Gmail API (that o
 | Mark read | `^o` | `^u` `^us` | every email |
 | Mark unread | `^u` | | newest email |
 | Archive | `^a` | `^i` | every email |
-| Move to inbox | `^i` | `^a` | every email |
+| Move archived mail to inbox | `^i` | `^a` | every email |
 | Trash (`Client::trash`) | `^k` | `^i` | every email |
+| Move from Trash to inbox (`Client::restore`, `RestoreFrom::Trash`) | `^i` | `^k` | every email |
+| Not spam (`Client::restore`, `RestoreFrom::Spam`) | `^i` | `^s` | every email |
 | Star (`Client::star`) | `^t` | | newest only, as Gmail's star: `[["^t"], null, [newest id]]` |
 | Unstar | | `^t` | every email: `[[], ["^t"], [all ids]]` |
 | User label (`Client::label`) | `^x_…` | `^x_…` | every email: `[[added], [removed] \| null, [all ids]]` |
 
 - Trash's labels come from a [captured thread Delete](https://github.com/KartikTalwar/gmail.js/blob/548667244dc12b7417ba83fddff8c350bbb7881e/test/testdata-parser.js).
+- Moving from Trash to the inbox uses `[ ["^i"], ["^k"], [all ids] ]` in slot 6. A live round trip confirms that the thread leaves Trash, appears in the inbox and can return to Trash.
+- Not spam uses the same label change with `^s` in place of `^k`. The web client's exact Not spam operation is unconfirmed. This changes folder labels only and makes no claim about spam filter training.
 - `mail::check_user_labels` refuses any id other than `^x_…`, or nothing to change, before anything goes.
 
 ### The sent message
@@ -276,6 +296,7 @@ Taken from recorded signed emails of Gmail's web client.
 - Watch: the inbox's first page every 60 s, merged over older pages held; `MailThreads` only when it changed. A failure is told once until a read works again.
 - `MailUnread`: from the `^i` label row of any list answer, when it changed.
 - `MailLabels`: from the label rows of any list answer (the first included), when a label or count changed.
+- `MailFolderUnread(Arc<Vec<(Mailbox, u32)>>)` replaces the built-in folder counts when they change. The inbox watch refreshes them even when the folders are closed.
 - `MailIncoming`: from `mail::Arrivals` (unread, newer than the first load, once per newer message).
 - Every failure is `Event::MailFailed`, never `SignedOut` (Chat may still work), except the sign-in page rule in `session.md`.
 - `StopMail` aborts the watch, forgets what is held (labels included; answers on the way are dropped by a generation number), and closes the session. `mail.json` stays.
@@ -283,7 +304,7 @@ Taken from recorded signed emails of Gmail's web client.
 
 ## Engine writes
 
-App commands: `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`.
+App commands: `MarkMail`, `ArchiveMail`, `TrashMail`, `RestoreMail`, `ReplyMail`, `ComposeMail`.
 
 - Each shows its change at once (held lists, open thread, `MailUnread`, label counts), then writes, then answers `MailWritten(Ok(()))`.
 - A failure puts back what it changed, tells it again, and answers `MailWritten(Err(..))` with a safe text.
@@ -291,12 +312,14 @@ App commands: `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`
 - A new email: the engine mints its thread id when the command comes (so `Arrivals` knows it as the user's own, never `MailIncoming`). After the send, `Engine::show_composed` reads the held lists it belongs in (Sent, All Mail, and the inbox when the user is a recipient); lists never asked for stay unread.
 - `mail::reply_recipients` (exported) gives a reply's `to` and `cc` as Gmail's Reply and Reply all do.
 - Archive keeps the thread it took out (`MailHeld::archived`), so moving it back puts it in at once, in time order. With no copy held anywhere, the inbox is read again right after the write.
-- Trash removes the thread from held lists immediately; after success the engine rereads the inbox and held searches so Gmail decides which searches still include it.
+- Trash moves the thread out of ordinary lists and into a held Trash list in time order. After success the engine rereads the held inbox, Trash and searches. Spam, Trash and searches alone never establish membership in All Mail for an optimistic move into the inbox, Starred or a user label.
+- `RestoreMail` moves the thread out of the source list and into held Inbox, All Mail, Starred if starred, and other known lists. Spam and Trash list summaries supply the ordinary labels on each message. Unread counts move with the thread. A failure restores the lists and counts. After success, Gmail resolves search results and any unknown memberships.
+- `mail_restore` (Trash) and `mail_not_spam` (Spam) take exact thread ids, one or a list. Both use the same write queue and label change as the app. Neither reports spam or permanently deletes mail.
 
 ### `mail::Changes` overlay
 
-- Keeps each change (read, unread, archived, trashed, starred) and lays it over every list answer asked for before Gmail had it: its threads, and the inbox count when the answer is the inbox's.
-- Another list's inbox count and label counts are left out until a later answer.
+- Keeps each change (read, unread, archived, trashed, restored, starred) and lays it over every list answer asked for before Gmail had it: its threads, and the inbox count when the answer is the inbox's.
+- Another list’s inbox count, user label counts and built-in folder counts are left out until a later answer.
 - So a write made before the first network inbox answer, or racing a poll, still ends with the right threads and counts.
 - No overlay for labels.
 - Forgotten 2 minutes after Gmail had them, or at once when refused.
@@ -313,6 +336,7 @@ App commands: `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`
 | `agent_forward` (`MailChange::Forward`) | mints the new thread id; `Client::forward`; then compose's follow-up reads (`show_composed`, user's own for `Arrivals`); answers the new thread's id |
 
 - Held drafts live in memory through `StopMail` until Working restarts; after that the draft is still in Gmail's Drafts for the user to send there.
+- Saving, updating, discarding or sending a draft refreshes the held Drafts list.
 - Update and discard keep the held draft as it was when Gmail does not take the change.
 
 ## Deadlines and connections
@@ -336,6 +360,8 @@ App commands: `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`
 - Demo: lists an email's `files` as its attachments (name, type, size from the file, opened from disk).
 
 ## Live checks and the probe
+
+- The read-only probe requests the first page of each built-in folder and category alongside the inbox.
 
 - Live checks of a change run only on the test thread `Working write capture` or on a new thread sent to the signed-in address.
 - A reply, new email, or draft goes only to the signed-in address. New-email subjects: `Working compose check`, `Working signature check`, or `Working MCP mail check`.

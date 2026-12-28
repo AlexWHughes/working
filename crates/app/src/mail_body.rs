@@ -254,12 +254,12 @@ impl MailView {
     self.bodies.covered
   }
 
-  /// Whether the webviews are hidden: a window overlay covers the panel, or the labels popover is open over them.
+  /// Native webviews hide under window overlays and both toolbar menus.
   const fn hides_bodies(&self) -> bool {
-    self.bodies.covered || self.labels_open
+    self.bodies.covered || self.menu.is_some()
   }
 
-  /// Shows or hides every webview as `hides_bodies` says: after the covering or the labels popover changed.
+  /// Updates every webview when a window overlay or a toolbar menu changes.
   pub(crate) fn apply_cover(&self, cx: &App) {
     let hidden = self.hides_bodies();
     for web in self.bodies.shown.values().filter_map(|body| body.web.as_ref()) {

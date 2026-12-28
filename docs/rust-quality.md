@@ -16,7 +16,7 @@ This document is the human-readable contract. The values live in the files the t
 | Lints | Rust and Clippy levels; `-D warnings` in CI and local checks | `[workspace.lints]` in root `Cargo.toml`, thresholds and test allows in `clippy.toml` |
 | Profiles | Dev, release, and `debugging`, each with the reason for its settings | Root `Cargo.toml` comments |
 | Tests | `cargo nextest run --workspace` | `justfile` |
-| Supply chain | `cargo deny check` (macOS, Linux, and Windows on x86_64 and aarch64), `cargo audit`, `cargo machete` | `deny.toml` |
+| Supply chain | `cargo deny check` (macOS on aarch64, Linux and Windows on x86_64 and aarch64), `cargo audit`, `cargo machete` | `deny.toml` |
 | Aliases | Cargo aliases | `.cargo/config.toml` |
 
 ## Lint policy

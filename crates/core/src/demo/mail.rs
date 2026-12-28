@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use super::image::{BEANS, HERO_DARK, Photo};
 use crate::mail::SignaturePlace;
 use crate::model::{
-  MailAddress, MailAttachment, MailCompose, MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox,
-  Micros, User,
+  MailAddress, MailAttachment, MailCategory, MailCompose, MailLabel, MailMessage, MailReply, MailSignature, MailThread,
+  Mailbox, Micros, RestoreFrom, User,
 };
 
 /// Threads per page, as the engine asks Gmail for them.
@@ -237,6 +237,74 @@ const INCOMING: Spec = Spec {
 
 /// The mailbox the demo starts with, in no particular order.
 const THREADS: &[Spec] = &[
+  Spec {
+    id: "snoozed",
+    subject: "Pick a time for the workshop",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      from: RILEY,
+      ago: 320,
+      text: "Can we choose a time this afternoon?",
+      ..MSG
+    }],
+  },
+  Spec {
+    id: "scheduled",
+    subject: "Workshop reminder",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      to: &[JORDAN],
+      ago: 45,
+      text: "See you in the studio tomorrow at nine.",
+      ..MSG
+    }],
+  },
+  Spec {
+    id: "draft",
+    subject: "Workshop supplies",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      to: &[RILEY],
+      ago: 20,
+      text: "I can bring paper and markers. Do we need",
+      ..MSG
+    }],
+  },
+  Spec {
+    id: "prize",
+    subject: "Claim your free vacation",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      from: "prizes@sunnydraw.example",
+      unread: true,
+      ago: 35,
+      text: "You won the grand prize. Claim it by midnight.",
+      ..MSG
+    }],
+  },
+  Spec {
+    id: "bonus",
+    subject: "Your reward expires today",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      from: "bonus@tokenwind.example",
+      unread: true,
+      ago: 156,
+      text: "Collect your bonus before the offer ends.",
+      ..MSG
+    }],
+  },
+  Spec {
+    id: "expired",
+    subject: "Expired guest pass",
+    labels: ARCHIVED,
+    messages: &[Msg {
+      from: "desk@orchidloft.example",
+      ago: 2880,
+      text: "Your visitor pass has expired.",
+      ..MSG
+    }],
+  },
   Spec {
     id: "launch-copy",
     subject: "Launch email: final copy",
@@ -847,8 +915,10 @@ struct Held {
   labels: Labels,
   /// The ids of the user's labels on it.
   label_ids: Vec<&'static str>,
-  /// In the Trash: out of every list and search, as Gmail keeps trash out of them.
-  trashed: bool,
+  /// The built-in folder or category this example illustrates.
+  folder: Option<Mailbox>,
+  /// Spam and Trash hide ordinary memberships without erasing them.
+  hidden: Option<RestoreFrom>,
   /// Oldest first.
   messages: Vec<MailMessage>,
 }
@@ -900,16 +970,20 @@ impl Held {
   }
 
   fn is_in(&self, mailbox: &Mailbox, me: &str) -> bool {
-    if self.trashed {
-      return false;
+    if let Some(hidden) = self.hidden {
+      return hidden.mailbox() == *mailbox;
     }
     match mailbox {
       Mailbox::Inbox => self.labels.inbox,
       Mailbox::Starred => self.labels.starred,
-      Mailbox::Sent => self.messages.iter().any(|message| message.from.email == me),
+      Mailbox::Sent => {
+        self.folder != Some(Mailbox::Scheduled)
+          && self.messages.iter().any(|message| !message.draft && message.from.email == me)
+      },
       Mailbox::All => true,
       Mailbox::Label(id) => self.label_ids.contains(&id.as_str()),
       Mailbox::Search(query) => self.found(query),
+      _ => self.folder.as_ref() == Some(mailbox),
     }
   }
 }
@@ -943,6 +1017,8 @@ pub struct Snapshot {
   pub unread: Option<u32>,
   /// The labels, while the inbox is watched.
   pub labels: Option<Vec<MailLabel>>,
+  /// The built-in folders' counts while the inbox is watched.
+  pub folder_unread: Option<Vec<(Mailbox, u32)>>,
 }
 
 impl DemoMail {
@@ -990,6 +1066,18 @@ impl DemoMail {
 
   fn build(&self, spec: &Spec, now: Micros) -> Held {
     let id = format!("demo-mail-{}", spec.id);
+    let folder = match spec.id {
+      "snoozed" => Some(Mailbox::Snoozed),
+      "launch-copy" | "q4-budget" => Some(Mailbox::Important),
+      "scheduled" => Some(Mailbox::Scheduled),
+      "draft" => Some(Mailbox::Drafts),
+      "invoice-november" | "coffee-shipped" => Some(Mailbox::Category(MailCategory::Purchases)),
+      "weekend-hike" | "lunch-thursday" => Some(Mailbox::Category(MailCategory::Social)),
+      "maintenance" | "check-in" => Some(Mailbox::Category(MailCategory::Updates)),
+      "design-guild" | "book-club" => Some(Mailbox::Category(MailCategory::Forums)),
+      "fieldnotes-112" | "fieldnotes-111" => Some(Mailbox::Category(MailCategory::Promotions)),
+      _ => None,
+    };
     let messages = spec
       .messages
       .iter()
@@ -1009,7 +1097,7 @@ impl DemoMail {
         },
         text: msg.text.into(),
         unread: msg.unread,
-        draft: false,
+        draft: folder == Some(Mailbox::Drafts),
         attachments: msg.attached.iter().filter_map(attachment).collect(),
       })
       .collect();
@@ -1022,7 +1110,12 @@ impl DemoMail {
         .filter(|label| label.threads.contains(&spec.id))
         .map(|label| label.id)
         .collect(),
-      trashed: false,
+      folder,
+      hidden: match spec.id {
+        "prize" | "bonus" => Some(RestoreFrom::Spam),
+        "expired" => Some(RestoreFrom::Trash),
+        _ => None,
+      },
       messages,
     }
   }
@@ -1080,9 +1173,24 @@ impl DemoMail {
     let count = self
       .threads
       .iter()
-      .filter(|thread| thread.labels.inbox && thread.unread())
+      .filter(|thread| thread.hidden.is_none() && thread.labels.inbox && thread.unread())
       .count();
     u32::try_from(count).unwrap_or(u32::MAX)
+  }
+
+  /// Counts unread threads in the same folders Gmail reports.
+  pub fn folder_unread(&self) -> Vec<(Mailbox, u32)> {
+    crate::mail::FOLDER_LABELS
+      .into_iter()
+      .map(|(_, mailbox)| {
+        let count = self
+          .threads
+          .iter()
+          .filter(|thread| thread.unread() && thread.is_in(&mailbox, &self.me.email))
+          .count();
+        (mailbox, u32::try_from(count).unwrap_or(u32::MAX))
+      })
+      .collect()
   }
 
   /// The user's labels, sorted by name ignoring case, each with how many of its threads are unread.
@@ -1093,7 +1201,7 @@ impl DemoMail {
         let unread = self
           .threads
           .iter()
-          .filter(|thread| !thread.trashed && thread.unread() && thread.label_ids.contains(&label.id))
+          .filter(|thread| thread.hidden.is_none() && thread.unread() && thread.label_ids.contains(&label.id))
           .count();
         MailLabel {
           id: label.id.into(),
@@ -1128,6 +1236,7 @@ impl DemoMail {
       pages: self.held.keys().map(|mailbox| (mailbox.clone(), self.page(mailbox))).collect(),
       unread: self.watching.then(|| self.unread()),
       labels: self.watching.then(|| self.labels()),
+      folder_unread: self.watching.then(|| self.folder_unread()),
     }
   }
 
@@ -1194,15 +1303,30 @@ impl DemoMail {
     true
   }
 
-  /// Moves a thread to the Trash: out of the inbox and every other list, its label counts with it. Trashing it again
-  /// changes nothing. False when there is no such thread.
+  /// Moves a thread into Trash and out of the other lists. False when there is no such thread.
   pub fn trash(&mut self, id: &str) -> bool {
     let shown = self.shown();
     let Some(thread) = self.threads.iter_mut().find(|thread| thread.id == id) else {
       return false;
     };
     thread.labels.inbox = false;
-    thread.trashed = true;
+    thread.hidden = Some(RestoreFrom::Trash);
+    self.refit(&shown);
+    true
+  }
+
+  /// Puts the thread back in the inbox with its ordinary labels intact.
+  pub fn restore(&mut self, id: &str, from: RestoreFrom) -> bool {
+    let shown = self.shown();
+    let Some(thread) = self
+      .threads
+      .iter_mut()
+      .find(|thread| thread.id == id && thread.hidden == Some(from))
+    else {
+      return false;
+    };
+    thread.hidden = None;
+    thread.labels.inbox = true;
     self.refit(&shown);
     true
   }
@@ -1295,7 +1419,8 @@ impl DemoMail {
         subject: compose.subject.trim().to_string(),
         labels: Labels { inbox: to_me, starred: false },
         label_ids: Vec::new(),
-        trashed: false,
+        hidden: None,
+        folder: None,
         messages: vec![MailMessage {
           id: format!("{id}-0"),
           from: self.me.clone(),
@@ -1352,7 +1477,10 @@ impl DemoMail {
     });
     // As Gmail: a new email in a trashed thread lands in the inbox, not the Trash.
     thread.labels.inbox = true;
-    thread.trashed = false;
+    thread.hidden = None;
+    if thread.folder == Some(Mailbox::Snoozed) {
+      thread.folder = None;
+    }
     let summary = thread.summary();
     self.threads.insert(0, thread);
     self.refit(&shown);

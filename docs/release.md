@@ -19,15 +19,14 @@ How a release is built, signed, and published, and how the app updates itself. T
 
 | OS | Runners | Script | Assets |
 |---|---|---|---|
-| macOS | `macos-26`, one per architecture | `scripts/release.sh` | the dmg, the `.app.tar.gz` and its `.sig` |
+| macOS | `macos-26` | `scripts/release.sh` | `Working_<v>_arm64.dmg`, `Working_<v>_arm64.app.tar.gz` and its `.sig` |
 | Linux | `ubuntu-24.04`, `ubuntu-24.04-arm` | `scripts/package-linux.sh` | `Working_<v>_{x86_64,aarch64}.AppImage` and their `.sig` |
 | Windows | `windows-latest`, `windows-11-arm` | `scripts/package-windows.ps1` | `Working_<v>_{x64,arm64}-setup.exe` and its `.sig` |
 
 ### macOS
 
-- Each architecture builds on its own runner, with a libvpx built for that architecture and macOS 13 (`scripts/libvpx.sh`).
-- `scripts/release.sh` joins the two into a universal binary.
-- It signs the app with Developer ID, with the hardened runtime and `crates/app/assets/Working.entitlements`.
+- Working runs on Macs with Apple silicon and macOS 13 or newer. The workflow builds the app for `aarch64-apple-darwin` with a matching libvpx (`scripts/libvpx.sh`).
+- `scripts/release.sh` bundles the binary and signs the app with Developer ID, with the hardened runtime and `crates/app/assets/Working.entitlements`.
 - It notarizes the dmg once and staples the ticket to the dmg and to the app.
 
 ### Linux
@@ -45,7 +44,7 @@ How a release is built, signed, and published, and how the app updates itself. T
 
 The `publish` job runs on Linux after every build finishes. It:
 
-1. Writes `latest.json`: the six `{os}-{arch}` keys of cargo-packager-updater, each with its file's signature. A missing or empty `.sig` fails the run.
+1. Writes `latest.json` with one `{os}-{arch}` key per supported target and the signature of its update file. The only macOS key is `macos-aarch64`. A missing or empty `.sig` fails the run.
 2. Writes the release notes with `scripts/release_notes.py`: the conventional commits since the latest published release, grouped in release-notes categories.
 3. Creates the release, as a draft first, with every asset.
 4. Publishes a stable tag as the latest release. A tag with a `-` stays a draft prerelease.
@@ -78,7 +77,7 @@ The minisign public key in `crates/app/src/updater/` must match `PACKAGER_SIGN_P
 The updater lives in `crates/app/src/updater/`: the shared loop and its card in `mod.rs`, then one file per OS.
 
 - There is no setting. Only builds made with `WORKING_UPDATES=1` check for updates.
-- It downloads the raw `.AppImage` or `-setup.exe`, never an archive.
+- It downloads the `.app.tar.gz` on macOS, the raw `.AppImage` on Linux, or the `-setup.exe` on Windows.
 
 | OS | How it updates |
 |---|---|

@@ -73,6 +73,7 @@ pub struct NewChat {
   focus: FocusHandle,
   input: Entity<InputState>,
   selected: Vec<User>,
+  chip_scroll: ScrollHandle,
   purpose: Purpose,
   results: Vec<Arc<User>>,
   selected_row: usize,
@@ -131,6 +132,7 @@ impl NewChat {
       focus: cx.focus_handle(),
       input,
       selected: picked,
+      chip_scroll: ScrollHandle::new(),
       purpose,
       results: Vec::new(),
       selected_row: 0,
@@ -146,13 +148,12 @@ impl NewChat {
 
   fn refresh(&mut self, cx: &mut Context<Self>) {
     let store = self.store.read(cx);
-    let picked: HashSet<&str> = self.selected.iter().map(|user| user.id.as_str()).collect();
     let members = match &self.purpose {
       Purpose::Start | Purpose::Pick(_) => None,
       Purpose::Add { members, .. } => Some(members),
     };
     self.results = match_people(store, &self.query(cx), |user| {
-      picked.contains(user.id.as_str()) || members.is_some_and(|members| members.contains(&user.id))
+      members.is_some_and(|members| members.contains(&user.id))
     });
     if self.selected_row >= self.results.len() {
       self.selected_row = self.results.len().saturating_sub(1);
@@ -160,21 +161,26 @@ impl NewChat {
     cx.notify();
   }
 
-  fn toggle(&mut self, user: User, cx: &mut Context<Self>) {
+  fn pick(&mut self, user: User) {
+    self.chip_scroll.scroll_to_item(self.selected.len());
+    self.selected.push(user);
+  }
+
+  fn toggle(&mut self, user: &User, cx: &mut Context<Self>) {
     if let Some(ix) = self.selected.iter().position(|held| held.id == user.id) {
       self.selected.remove(ix);
     } else {
-      self.selected.push(user);
+      self.pick(user.clone());
     }
-    self.refresh(cx);
+    cx.notify();
   }
 
   fn add_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let Some(user) = self.results.get(self.selected_row).map(|user| (**user).clone()) else {
+    let Some(user) = self.results.get(self.selected_row) else {
       return false;
     };
     if !self.selected.iter().any(|held| held.id == user.id) {
-      self.selected.push(user);
+      self.pick((**user).clone());
     }
     self.input.update(cx, |state, cx| state.set_value("", window, cx));
     self.selected_row = 0;
@@ -237,7 +243,7 @@ impl NewChat {
       },
       "backspace" if self.query(cx).is_empty() => {
         self.selected.pop();
-        self.refresh(cx);
+        cx.notify();
       },
       _ => return,
     }
@@ -254,13 +260,22 @@ impl Render for NewChat {
     // Enter on an empty field starts the chat once someone is picked, so don't tint a row as if it would be added.
     let arm_row = self.query(cx).is_empty() && can_start;
 
-    let mut chips = h_flex().gap_1().flex_wrap().min_h(px(CHIP)).w_full();
+    let mut chips = h_flex()
+      .id("picked-people")
+      .gap_1()
+      .h(px(CHIP))
+      .flex_shrink_0()
+      .w_full()
+      .overflow_x_scroll()
+      .track_scroll(&self.chip_scroll);
     for (ix, user) in self.selected.iter().enumerate() {
       let id = user.id.clone();
       chips = chips.child(
         h_flex()
           .id(("chip", ix))
           .h(px(CHIP))
+          .flex_shrink_0()
+          .whitespace_nowrap()
           .pl_1()
           .pr_2()
           .gap_1()
@@ -275,7 +290,7 @@ impl Render for NewChat {
               .cursor_pointer()
               .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected.retain(|user| user.id != id);
-                this.refresh(cx);
+                cx.notify();
               }))
               .child(icon(Icon::X, 12., MUTED)),
           ),
@@ -294,10 +309,11 @@ impl Render for NewChat {
           .child(tr!("details.no_people")),
       );
     }
+    let picked: HashSet<&str> = self.selected.iter().map(|user| user.id.as_str()).collect();
     for (ix, user) in self.results.iter().enumerate() {
-      let picked = !arm_row && ix == self.selected_row;
-      let person = (**user).clone();
-      let direct = person.clone();
+      let highlighted = !arm_row && ix == self.selected_row;
+      let checked = picked.contains(user.id.as_str());
+      let person = user.clone();
       list = list.child(
         h_flex()
           .id(("person", ix))
@@ -307,21 +323,22 @@ impl Render for NewChat {
           .items_center()
           .rounded(RADIUS_MD)
           .cursor_pointer()
-          .when(picked, |d| d.bg(rgb(ROW_SELECTED)))
-          .when(!picked, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
+          .when(highlighted, |d| d.bg(rgb(ROW_SELECTED)))
+          .when(!highlighted, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
           .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.selected_row = ix;
             if event.click_count() >= 2 && !matches!(this.purpose, Purpose::Pick(_)) {
               this.selected.clear();
-              this.selected.push(direct.clone());
+              this.selected.push((*person).clone());
               this.start(window, cx);
             } else {
-              this.toggle(person.clone(), cx);
+              this.toggle(&person, cx);
             }
           }))
           .child(avatar(&images, cx, user.avatar_url.as_deref(), None, &user.name, 28.))
           .child(
             v_flex()
+              .flex_1()
               .min_w_0()
               .child(
                 div()
@@ -339,6 +356,12 @@ impl Render for NewChat {
                     .child(user.email.clone()),
                 )
               }),
+          )
+          .child(
+            div()
+              .size(px(16.))
+              .flex_shrink_0()
+              .children(checked.then(|| icon(Icon::Check, 16., ACCENT))),
           ),
       );
     }

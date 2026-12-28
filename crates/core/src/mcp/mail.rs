@@ -24,8 +24,8 @@ use super::shared::{
 use crate::engine::Engine;
 use crate::mail::ThreadPage;
 use crate::model::{
-  MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel, MailMessage,
-  MailReply, MailThread, Mailbox,
+  MailAddress, MailAttachment, MailBody, MailCategory, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
+  MailMessage, MailReply, MailThread, Mailbox, RestoreFrom,
 };
 
 /// The mail part of the server's instructions: what every mail tool shares, said once.
@@ -38,7 +38,8 @@ the labels. Reading changes nothing: threads stay unread. When the user allowed 
 mail_send sends a new email, mail_reply answers in a thread, mail_forward sends an email of a thread on to others \
 with its files, mail_draft saves an email in Gmail's Drafts (or replaces one it saved), mail_send_draft sends it and \
 mail_discard_draft discards it, mail_archive, mail_mark, mail_star, and mail_label change threads, and mail_trash \
-moves threads to Gmail's Trash. An email is \
+moves threads to Gmail's Trash. mail_restore moves threads from Trash to the inbox and mail_not_spam moves them \
+from Spam to the inbox. An email is \
 written as Markdown, which Working renders to HTML before it goes, or as the agent's own HTML; it carries files of \
 this computer by absolute path (`attachments`), and a picture inside it is an image whose address is such a path. \
 Writes are real and show in Gmail at once, and a sent email reaches its recipients at once: send only what the user \
@@ -56,7 +57,7 @@ const TOOLS: [&str; 7] = [
 ];
 
 /// The tools that change mail: listed and run only with `mail_write`.
-const WRITE_TOOLS: [&str; 11] = [
+const WRITE_TOOLS: [&str; 13] = [
   "mail_send",
   "mail_reply",
   "mail_forward",
@@ -65,6 +66,8 @@ const WRITE_TOOLS: [&str; 11] = [
   "mail_discard_draft",
   "mail_archive",
   "mail_trash",
+  "mail_restore",
+  "mail_not_spam",
   "mail_mark",
   "mail_star",
   "mail_label",
@@ -99,14 +102,18 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
     json!({
       "name": "mail_inbox",
       "title": "Gmail threads",
-      "description": "List the newest email threads of the user's Gmail: the inbox by default, the starred, sent, \
-    or all mail, or one of the user's labels. Each thread says whether it is unread, who wrote it, when, its subject, \
+      "description": "List Gmail threads, newest first: inbox (default), starred, sent, all mail (excludes Spam and Trash), \
+    snoozed, important, scheduled, drafts, spam, trash, a category (purchases, social, updates, forums, promotions), \
+    or a user label. Each thread says whether it is unread, who wrote it, when, its subject, \
     and the start of its newest email, with the mail_read_thread call that reads it. When older threads exist the \
     answer ends with the call that reads the next page. To find particular emails, call mail_search instead.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "mailbox": { "type": "string", "enum": ["inbox", "starred", "sent", "all"], "description": "Which threads. Default inbox. Leave out with `label`." },
+          "mailbox": { "type": "string", "enum": [
+            "inbox", "starred", "sent", "all", "snoozed", "important", "scheduled", "drafts", "spam", "trash",
+            "purchases", "social", "updates", "forums", "promotions"
+          ], "description": "Which threads. Default inbox. Leave out with `label`." },
           "label": { "type": "string", "description": "List one of the user's labels instead, by name as mail_labels gives it (\"Clients/Acme\"); part of a name works when it points at one label." },
           "limit": limit,
           "unread_only": { "type": "boolean", "description": "Only unread threads. Default false." },
@@ -234,6 +241,20 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
     "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
     "description": "A thread id that mail_inbox, mail_search, or mail_send gave, or a list of them."
   });
+  let restore = |name: &str, title: &str, description: &str| {
+    json!({
+      "name": name,
+      "title": title,
+      "description": description,
+      "inputSchema": {
+        "type": "object",
+        "properties": { "thread": threads },
+        "required": ["thread"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
+    })
+  };
   let names = json!({
     "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
     "description": "A label's name as mail_labels gives it, or a list of them."
@@ -415,8 +436,8 @@ Drafts.",
       "name": "mail_archive",
       "title": "Archive threads",
       "description": "Take threads out of the user's inbox, as Gmail's Archive; they stay in All Mail. With archive \
-false, move them back to the inbox. Each thread is changed in turn; the answer lists the ones done and each one that \
-failed, with why.",
+false, move archived threads back to the inbox. For Trash use mail_restore, for Spam use mail_not_spam. \
+Each thread is changed in turn. The answer lists the ones done and each one that failed, with why.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -431,10 +452,9 @@ failed, with why.",
     json!({
       "name": "mail_trash",
       "title": "Move threads to Trash",
-      "description": "Move threads to Gmail's Trash, as Gmail's Delete does: each leaves the inbox and every other \
-list, and Gmail deletes it for good 30 days later. Working cannot take a thread out of the Trash again: only the user \
-can, in Gmail. Name each thread by the exact id mail_inbox or mail_search gave, and trash only what the user asked \
-for. Each thread is changed in turn; the answer lists the ones done and each one that failed, with why.",
+      "description": "Move threads to Gmail's Trash, as Gmail's Delete does. They leave the inbox and All Mail. \
+Gmail deletes them for good 30 days later. Before then, mail_restore moves them to the inbox. Name each thread by \
+its exact id and trash only what the user asked for. The answer lists successes and failures.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -445,6 +465,18 @@ for. Each thread is changed in turn; the answer lists the ones done and each one
       },
       "annotations": writes(true, true),
     }),
+    restore(
+      "mail_restore",
+      "Move from Trash to inbox",
+      "Move threads from Gmail's Trash to the inbox. Pass exact thread ids from mail_inbox mailbox=\"trash\". \
+Only restore what the user asked for. The answer lists successes and failures.",
+    ),
+    restore(
+      "mail_not_spam",
+      "Not spam",
+      "Move threads from Spam to the inbox by removing the Spam label. Pass exact thread ids from mail_inbox \
+mailbox=\"spam\". Only move what the user asked for. Working cannot put threads back in Spam. The answer lists successes and failures.",
+    ),
     json!({
       "name": "mail_mark",
       "title": "Mark threads read or unread",
@@ -555,6 +587,8 @@ pub(super) async fn call(engine: &Arc<Engine>, writable: bool, name: &str, argum
     "mail_discard_draft" => mail_discard_draft(engine, arguments).await,
     "mail_archive" => mail_archive(engine, arguments).await,
     "mail_trash" => mail_trash(engine, arguments).await,
+    "mail_restore" => mail_restore(engine, arguments, RestoreFrom::Trash).await,
+    "mail_not_spam" => mail_restore(engine, arguments, RestoreFrom::Spam).await,
     "mail_mark" => mail_mark(engine, arguments).await,
     "mail_star" => mail_star(engine, arguments).await,
     "mail_label" => mail_label(engine, arguments).await,
@@ -573,6 +607,40 @@ enum MailboxArg {
   Starred,
   Sent,
   All,
+  Snoozed,
+  Important,
+  Scheduled,
+  Drafts,
+  Spam,
+  Trash,
+  Purchases,
+  Social,
+  Updates,
+  Forums,
+  Promotions,
+}
+
+impl MailboxArg {
+  /// The requested list, its name in a next-page call and its heading.
+  const fn list(self) -> (Mailbox, &'static str, &'static str) {
+    match self {
+      Self::Inbox => (Mailbox::Inbox, "inbox", "inbox"),
+      Self::Starred => (Mailbox::Starred, "starred", "starred mail"),
+      Self::Sent => (Mailbox::Sent, "sent", "sent mail"),
+      Self::All => (Mailbox::All, "all", "all mail"),
+      Self::Snoozed => (Mailbox::Snoozed, "snoozed", "Snoozed folder"),
+      Self::Important => (Mailbox::Important, "important", "Important folder"),
+      Self::Scheduled => (Mailbox::Scheduled, "scheduled", "Scheduled folder"),
+      Self::Drafts => (Mailbox::Drafts, "drafts", "Drafts folder"),
+      Self::Spam => (Mailbox::Spam, "spam", "Spam folder"),
+      Self::Trash => (Mailbox::Trash, "trash", "Trash folder"),
+      Self::Purchases => (Mailbox::Category(MailCategory::Purchases), "purchases", "Purchases category"),
+      Self::Social => (Mailbox::Category(MailCategory::Social), "social", "Social category"),
+      Self::Updates => (Mailbox::Category(MailCategory::Updates), "updates", "Updates category"),
+      Self::Forums => (Mailbox::Category(MailCategory::Forums), "forums", "Forums category"),
+      Self::Promotions => (Mailbox::Category(MailCategory::Promotions), "promotions", "Promotions category"),
+    }
+  }
 }
 
 #[derive(Deserialize)]
@@ -745,7 +813,7 @@ struct MailArchiveArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MailTrashArgs {
+struct MailMoveArgs {
   #[serde(deserialize_with = "loose_threads")]
   thread: Vec<String>,
 }
@@ -1108,26 +1176,17 @@ async fn mail_inbox(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
   let limit = args.limit.unwrap_or(20).clamp(1, PAGE_SIZE);
   let number = page_arg(args.page)?;
   let mut call = String::from("mail_inbox");
-  let (mailbox, query, name) = if let Some(wanted) = &args.label {
+  let (mailbox, name) = if let Some(wanted) = &args.label {
     let labels = engine.mail_labels().await.map_err(|error| mail_offline(&error))?;
     let label = find_label(&labels, wanted)?;
     let _ = write!(call, " label={}", json!(label.name));
-    (
-      Mailbox::Label(label.id.clone()),
-      format!("in:{}", label.id),
-      format!("label {}", label.name),
-    )
+    (Mailbox::Label(label.id.clone()), format!("label {}", label.name))
   } else {
-    let (mailbox, query, name, word) = match args.mailbox.unwrap_or_default() {
-      MailboxArg::Inbox => (Mailbox::Inbox, "in:inbox", "inbox", "inbox"),
-      MailboxArg::Starred => (Mailbox::Starred, "is:starred", "starred mail", "starred"),
-      MailboxArg::Sent => (Mailbox::Sent, "in:sent", "sent mail", "sent"),
-      MailboxArg::All => (Mailbox::All, "in:all", "all mail", "all"),
-    };
+    let (mailbox, word, name) = args.mailbox.unwrap_or_default().list();
     if args.mailbox.is_some() {
       let _ = write!(call, " mailbox=\"{word}\"");
     }
-    (mailbox, query.to_string(), name.to_string())
+    (mailbox, name.to_string())
   };
   if args.unread_only {
     call.push_str(" unread_only=true");
@@ -1137,7 +1196,7 @@ async fn mail_inbox(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
   }
   let (mailbox, heading) = if args.unread_only {
     (
-      Mailbox::Search(format!("{query} is:unread")),
+      Mailbox::Search(format!("{} is:unread", crate::mail::query(&mailbox))),
       format!("unread threads of the {name}"),
     )
   } else {
@@ -2150,15 +2209,27 @@ async fn mail_archive(engine: &Arc<Engine>, arguments: Value) -> Result<String, 
 }
 
 async fn mail_trash(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailTrashArgs = parse(arguments)?;
+  let args: MailMoveArgs = parse(arguments)?;
   let threads = thread_args(&args.thread)?;
   let engine: &Engine = engine;
   let batch = Batch::run(threads, move |thread| engine.agent_trash(thread)).await;
   batch.answer(
     "Moved",
-    " to Gmail's Trash (Gmail deletes them for good after 30 days; the user can take them back out in Gmail)",
+    " to Gmail's Trash (mail_restore moves them back to the inbox before Gmail deletes them after 30 days)",
     "Moving to the Trash",
   )
+}
+
+async fn mail_restore(engine: &Arc<Engine>, arguments: Value, from: RestoreFrom) -> Result<String, String> {
+  let args: MailMoveArgs = parse(arguments)?;
+  let threads = thread_args(&args.thread)?;
+  let engine: &Engine = engine;
+  let batch = Batch::run(threads, move |thread| engine.agent_restore(thread, from)).await;
+  let source = match from {
+    RestoreFrom::Trash => " from Trash to the inbox",
+    RestoreFrom::Spam => " from Spam to the inbox",
+  };
+  batch.answer("Moved", source, "Moving to the inbox")
 }
 
 async fn mail_mark(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
@@ -2253,7 +2324,7 @@ async fn mail_label(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
 mod tests {
   use super::{
     Batch, DraftArgs, Gate, MAIL_OFF, MailArchiveArgs, MailAttachmentArgs, MailDraftArgs, MailForwardArgs,
-    MailInboxArgs, MailLabelArgs, MailMarkArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs, MailTrashArgs,
+    MailInboxArgs, MailLabelArgs, MailMarkArgs, MailMoveArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs,
     READ_ONLY_MODE, Reading, TOOLS, WRITE_OFF, WRITE_TOOLS, address_of, body_of, compose_of, data_address,
     draft_answer, draft_id, email_page, file_answer, file_text, files_of, find_label, forward_answer, forwarded,
     is_text, label_change, label_lines, label_note, list, no_recipients, page_answer, page_arg, pick_file, recipients,
@@ -2282,7 +2353,7 @@ mod tests {
     let all = list(true);
     let expected: Vec<&str> = TOOLS.iter().chain(WRITE_TOOLS.iter()).copied().collect();
     assert_eq!(names(&all), expected);
-    // Discarding a draft and moving threads to the Trash take something away that Working cannot bring back.
+    // Discard and Trash are destructive; moving a thread back to the inbox is not.
     for tool in all.iter().filter(|tool| WRITE_TOOLS.contains(&tool["name"].as_str().unwrap())) {
       assert_eq!(tool["annotations"]["readOnlyHint"], false, "{}", tool["name"]);
       let destructive = tool["name"] == "mail_discard_draft" || tool["name"] == "mail_trash";
@@ -2304,6 +2375,8 @@ mod tests {
       "mail_star",
       "mail_label",
       "mail_trash",
+      "mail_restore",
+      "mail_not_spam",
     ] {
       assert!(idempotent(name), "{name}");
     }
@@ -2314,6 +2387,10 @@ mod tests {
     );
     assert_eq!(schema("mail_attachment")["required"], json!(["thread", "message", "file"]));
     assert!(schema("mail_label")["properties"].get("create").is_none());
+    for name in ["mail_restore", "mail_not_spam"] {
+      assert_eq!(schema(name), schema("mail_trash"));
+      assert!(!names(&reading).contains(&name));
+    }
   }
 
   #[test]
@@ -2328,6 +2405,32 @@ mod tests {
     // A read: only Mail matters.
     assert_eq!(refusal(false, gate(false, true, true)), None);
     assert_eq!(refusal(false, gate(true, false, false)), Some(MAIL_OFF));
+  }
+
+  #[test]
+  fn built_in_mailboxes_keep_their_query_and_next_page_name() {
+    let tools = list(false);
+    let inbox = tools.iter().find(|tool| tool["name"] == "mail_inbox").unwrap();
+    let choices = inbox["inputSchema"]["properties"]["mailbox"]["enum"].as_array().unwrap();
+    for (word, query) in [
+      ("snoozed", "in:snoozed"),
+      ("important", "is:important"),
+      ("scheduled", "in:scheduled"),
+      ("drafts", "in:drafts"),
+      ("spam", "in:spam"),
+      ("trash", "in:trash"),
+      ("purchases", "category:purchases"),
+      ("social", "category:social"),
+      ("updates", "category:updates"),
+      ("forums", "category:forums"),
+      ("promotions", "category:promotions"),
+    ] {
+      assert!(choices.contains(&json!(word)));
+      let args: MailInboxArgs = parse(json!({ "mailbox": word })).unwrap();
+      let (mailbox, next, _) = args.mailbox.unwrap().list();
+      assert_eq!(next, word);
+      assert_eq!(crate::mail::query(&mailbox), query);
+    }
   }
 
   #[test]
@@ -2462,14 +2565,14 @@ mod tests {
   }
 
   #[test]
-  fn trash_takes_exact_thread_ids_and_nothing_else() {
-    let trash: MailTrashArgs = parse(json!({ "thread": ["#18c2a", "thread-f:42"] })).unwrap();
+  fn trash_and_restore_take_exact_thread_ids_and_nothing_else() {
+    let trash: MailMoveArgs = parse(json!({ "thread": ["#18c2a", "thread-f:42"] })).unwrap();
     assert_eq!(thread_args(&trash.thread).unwrap(), ["18c2a", "thread-f:42"]);
-    assert!(parse::<MailTrashArgs>(json!({})).is_err(), "a thread is required");
+    assert!(parse::<MailMoveArgs>(json!({})).is_err(), "a thread is required");
     // Trashing is never a search: no query, and no switch that could read as "take it back out".
-    assert!(parse::<MailTrashArgs>(json!({ "query": "from:jpark@example.com" })).is_err());
-    assert!(parse::<MailTrashArgs>(json!({ "thread": "thread-f:1", "trash": false })).is_err());
-    let blank: MailTrashArgs = parse(json!({ "thread": "" })).unwrap();
+    assert!(parse::<MailMoveArgs>(json!({ "query": "from:jpark@example.com" })).is_err());
+    assert!(parse::<MailMoveArgs>(json!({ "thread": "thread-f:1", "trash": false })).is_err());
+    let blank: MailMoveArgs = parse(json!({ "thread": "" })).unwrap();
     assert!(thread_args(&blank.thread).unwrap_err().contains("Nothing was changed"));
   }
 
@@ -2629,6 +2732,8 @@ mod tests {
       more: true,
       inbox_unread: None,
       labels: None,
+      folder_unread: None,
+      restore_lists: HashMap::new(),
     };
     let call = "mail_inbox mailbox=\"sent\" limit=2";
     let text = page_answer(&page, 2, 2, "No threads.\n", "threads of the sent mail", call);
@@ -2644,6 +2749,8 @@ mod tests {
       more: false,
       inbox_unread: Some(4),
       labels: None,
+      folder_unread: None,
+      restore_lists: HashMap::new(),
     };
     let text = page_answer(&last, 1, 20, "No threads.\n", "threads of the inbox", "mail_inbox");
     assert!(text.starts_with("Unread threads in the inbox: 4.\n1 threads of the inbox, newest first:\n"));
@@ -2653,6 +2760,8 @@ mod tests {
       more: false,
       inbox_unread: None,
       labels: None,
+      folder_unread: None,
+      restore_lists: HashMap::new(),
     };
     assert_eq!(
       page_answer(&past, 1, 20, "No threads.\n", "threads", "mail_inbox"),
