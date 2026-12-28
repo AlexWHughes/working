@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gchat_core::{MailAttachment, MailMessage, MailThread, Mailbox};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,8 +24,9 @@ use crate::mail_body::{Bodies, PageEvent, other_background, serve_image};
 use crate::mail_compose::{ComposeDraft, ComposeForm};
 use crate::mail_logic::{
   LIST_WIDTH, attachment, display_subject, empty_text, expanded, mailbox_label, mailboxes, one_line, person,
-  recipients_line, senders_line, size_text, splits, step,
+  recipients_line, senders_line, size_text, splits,
 };
+use crate::mail_selection::Selection;
 use crate::mail_write::{Archived, Draft, ReplyBox};
 use crate::settings::Settings;
 use crate::store::{MailData, Store, View};
@@ -59,8 +60,8 @@ pub struct MailView {
   /// The mailbox the list shows: one of the switcher's, or a search.
   pub(crate) mailbox: Mailbox,
   search: Entity<InputState>,
-  /// The thread the arrow keys are on, by id: Enter opens it.
-  pub(crate) selected: Option<String>,
+  /// The thread or threads selected in the list: Enter opens the one the arrow keys are on.
+  pub(crate) selection: Selection,
   list_scroll: UniformListScrollHandle,
   pub(crate) reader_scroll: ScrollHandle,
   /// Emails of the open thread whose one-line or whole look a click swapped, by id.
@@ -149,7 +150,7 @@ impl MailView {
       focus: cx.focus_handle(),
       mailbox: Mailbox::Inbox,
       search,
-      selected: None,
+      selection: Selection::default(),
       list_scroll: UniformListScrollHandle::new(),
       reader_scroll: ScrollHandle::new(),
       toggled: HashSet::new(),
@@ -188,8 +189,8 @@ impl MailView {
     self.search.clone()
   }
 
-  /// Gives the keyboard back from the search field, or else closes the thread open, while Mail is on screen. Answers
-  /// whether either was there to do.
+  /// Gives the keyboard back from the search field, or else leaves one of several threads selected, or else closes
+  /// the thread open, while Mail is on screen. Answers whether any of them was there to do.
   pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
     if self.store.read(cx).view != View::Mail {
       return false;
@@ -205,6 +206,11 @@ impl MailView {
     }
     if self.search.read(cx).focus_handle(cx).is_focused(window) {
       window.focus(&self.focus, cx);
+      cx.notify();
+      return true;
+    }
+    if self.selection.is_many() {
+      self.selection.collapse();
       cx.notify();
       return true;
     }
@@ -235,7 +241,15 @@ impl MailView {
       self.labels_open = false;
       self.stash_compose(cx);
     }
+    if self.selection.is_many() {
+      let threads = self.threads(cx);
+      self.selection.retain(&ids(&threads));
+    }
     if open != self.toggled_for {
+      // A notification opens a thread past `open_thread`.
+      if let Some(id) = &open {
+        self.selection.set(Some(id.clone()));
+      }
       self.toggled.clear();
       self.toggled_for = open;
       self.bodies.clear();
@@ -257,11 +271,12 @@ impl MailView {
       .map_or_default(|list| list.threads.clone())
   }
 
-  /// The list, with the Undo bar of an archive under it while it shows.
+  /// The list, with the bar of several threads selected and the Undo bar of an archive under it while they show.
   fn list_column(&self, cx: &Context<Self>) -> AnyElement {
     v_flex()
       .size_full()
       .child(div().flex_1().min_h_0().child(self.list(cx)))
+      .children(self.selection_bar(cx))
       .children(self.undo_bar(cx))
       .into_any_element()
   }
@@ -272,7 +287,7 @@ impl MailView {
   fn show_mailbox(&mut self, mailbox: Mailbox, cx: &mut Context<Self>) {
     self.stash_compose(cx);
     self.mailbox = mailbox.clone();
-    self.selected = None;
+    self.selection.set(None);
     self.archived = None;
     self.list_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
     // The thread open belongs to the list that was there.
@@ -333,7 +348,7 @@ impl MailView {
 
   pub(crate) fn open_thread(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
     self.stash_compose(cx);
-    self.selected = Some(id.clone());
+    self.selection.set(Some(id.clone()));
     window.focus(&self.focus, cx);
     self.store.update(cx, |store, cx| store.open_mail_thread(id, cx));
   }
@@ -385,30 +400,68 @@ impl MailView {
 
   // Keys.
 
-  /// Moves the selection one thread down or up the list, and shows it; the pick of the labels popover while it is
-  /// open, as the arrows reach the view from its filter field.
-  fn select_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+  /// Moves the selection one thread down or up the list, and shows it, or with `extend` grows or shrinks a range of
+  /// them; the pick of the labels popover while it is open, as the arrows reach the view from its filter field.
+  pub(crate) fn select_step(&mut self, forward: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
     if self.labels_open {
       self.step_label(forward, cx);
       return;
     }
     let threads = self.threads(cx);
-    let current = self
-      .selected
-      .as_ref()
-      .and_then(|id| threads.iter().position(|thread| thread.id == *id));
-    let Some(next) = step(current, threads.len(), forward) else {
-      return;
-    };
-    if let Some(thread) = threads.get(next) {
-      self.selected = Some(thread.id.clone());
+    if let Some(next) = self.selection.step(&ids(&threads), forward, extend) {
+      if extend {
+        self.show_selection(window, cx);
+      }
       self.list_scroll.scroll_to_item(next, ScrollStrategy::Nearest);
       cx.notify();
     }
   }
 
+  /// A click on a thread's row: opens it, or with Shift selects the range to it, or with Cmd or Ctrl adds it to the
+  /// selection or takes it out.
+  fn click_thread(&mut self, id: &str, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+    let toggle = modifiers.secondary(cx);
+    if !modifiers.shift && !toggle {
+      self.open_thread(id.to_string(), window, cx);
+      return;
+    }
+    let threads = self.threads(cx);
+    let ids = ids(&threads);
+    if modifiers.shift {
+      self.selection.extend(&ids, id);
+    } else {
+      self.selection.toggle(&ids, id);
+    }
+    self.show_selection(window, cx);
+  }
+
+  /// Select all: every thread listed.
+  fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.focus.is_focused(window) || self.labels_open || self.compose.is_some() {
+      cx.propagate();
+      return;
+    }
+    let threads = self.threads(cx);
+    self.selection.all(&ids(&threads));
+    self.show_selection(window, cx);
+  }
+
+  /// After the selection changed without opening a thread: the view takes the keyboard, and a thread open that is no
+  /// longer the one selected closes, so the list shows the selection and the actions go to it.
+  fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    window.focus(&self.focus, cx);
+    if self.selection.is_many() {
+      self.stash_compose(cx);
+    }
+    let open = self.store.read(cx).mail.open.as_deref();
+    if open.is_some() && (self.selection.is_many() || open != self.selection.cursor()) {
+      self.store.update(cx, Store::close_mail_thread);
+    }
+    cx.notify();
+  }
+
   fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(id) = self.selected.clone() {
+    if let Some(id) = self.selection.cursor().map(str::to_string) {
       self.open_thread(id, window, cx);
     }
   }
@@ -532,7 +585,7 @@ impl MailView {
     range
       .map(|ix| match list.threads.get(ix) {
         Some(thread) => {
-          let selected = open == Some(&thread.id) || self.selected.as_ref() == Some(&thread.id);
+          let selected = self.selection.contains(&thread.id) || (!self.selection.is_many() && open == Some(&thread.id));
           self.thread_row(ix, thread, selected, cx)
         },
         None => self.more_row(list.loading, cx),
@@ -564,7 +617,9 @@ impl MailView {
       .cursor_pointer()
       .when(selected, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!selected, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
-      .on_click(cx.listener(move |this, _, window, cx| this.open_thread(id.clone(), window, cx)))
+      .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+        this.click_thread(&id, event.modifiers(), window, cx);
+      }))
       .child(avatar(&store.images, cx, None, None, newest, 36.))
       .child(
         v_flex()
@@ -600,7 +655,9 @@ impl MailView {
               .when(thread.attachments, |marks| marks.child(icon(Icon::Paperclip, 13., MUTED)))
               .when(thread.starred, |marks| marks.child(icon(Icon::Star, 13., AMBER)))
               .child(div().size(px(7.)).rounded_full().when(unread, |dot| dot.bg(rgb(ACCENT))))
-              .when(selected, |marks| marks.child(self.thread_actions(&thread.id, cx))),
+              .when(selected && !self.selection.is_many(), |marks| {
+                marks.child(self.thread_actions(&thread.id, cx))
+              }),
           ),
       );
     div().h(px(ROW_HEIGHT)).w_full().px_2().py_0p5().child(row).into_any_element()
@@ -913,6 +970,11 @@ impl MailView {
   }
 }
 
+/// The ids of `threads`, in their order.
+pub(crate) fn ids(threads: &[MailThread]) -> Vec<&str> {
+  threads.iter().map(|thread| thread.id.as_str()).collect()
+}
+
 /// The thread `id`, as the mailbox on screen lists it, or else as another one does.
 fn find_thread<'a>(mail: &'a MailData, mailbox: &Mailbox, id: &str) -> Option<&'a MailThread> {
   let find = |threads: &'a [MailThread]| threads.iter().find(|thread| thread.id == id);
@@ -1017,6 +1079,8 @@ impl Render for MailView {
         self.reader(narrow, cx)
       } else if narrow {
         self.list_column(cx)
+      } else if self.selection.is_many() {
+        note(trn!("mail.selected", self.selection.many()))
       } else {
         note(tr!("mail.pick_thread"))
       }
@@ -1047,8 +1111,9 @@ impl Render for MailView {
       .key_context("Mail")
       .on_key_down(cx.listener(Self::on_mail_key))
       .on_action(cx.listener(|this, _: &OpenMailLabels, window, cx| this.toggle_labels(window, cx)))
-      .on_action(cx.listener(|this, _: &SelectNextThread, _, cx| this.select_step(true, cx)))
-      .on_action(cx.listener(|this, _: &SelectPreviousThread, _, cx| this.select_step(false, cx)))
+      .on_action(cx.listener(|this, _: &SelectNextThread, window, cx| this.select_step(true, false, window, cx)))
+      .on_action(cx.listener(|this, _: &SelectPreviousThread, window, cx| this.select_step(false, false, window, cx)))
+      .on_action(cx.listener(|this, _: &SelectAll, window, cx| this.select_all(window, cx)))
       .on_action(cx.listener(|this, _: &OpenSelectedThread, window, cx| this.open_selected(window, cx)))
       .on_action(cx.listener(|this, _: &CloseMailThread, window, cx| {
         if !this.dismiss(window, cx) {

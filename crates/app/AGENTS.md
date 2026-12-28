@@ -45,7 +45,7 @@ GPUI desktop app (`working`). One main window plus optional Meet call windows (m
 - Shift+8 arrives as the key `*` with shift folded in, so that binding is `secondary-*`.
 - Editing a message is no draft: nothing goes into `drafts.rs` while editing.
 - The title menu reuses the row menu's builders, never copies. `Store::write_info` queues asks; each `LoadInfo` or write gets exactly one `Event::Info`.
-- Mail's one-letter keys (`c u e r a`) are the view's own key handler: a Mail-context binding would also fire inside its text fields.
+- Mail's one-letter keys (`c u e r a`), Delete, and Shift+arrows are the view's own key handler: a Mail-context binding would also fire inside its text fields.
 - Mail-context arrow bindings beat panel key handlers, so popovers over Mail are driven through `MailView::select_step`.
 - Webviews are native views over GPUI's: `RootView::covers_panel` hides them while any overlay is open (`MailView::set_covered` in `mail_body.rs`). A new popover over Mail must count there.
 - Give every replaced call `RenderImage` back via `cx.drop_image`, or GPUI keeps every picture. Downscale big pictures off-thread (`fitted`) first: GPUI skips pixels and Retina screens read jagged.

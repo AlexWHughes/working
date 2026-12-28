@@ -1487,11 +1487,8 @@ impl ConversationView {
       }
       // A forward goes out on a new message of its own, never in a thread: the main composer has no topic.
       let quote = match self.take_forward(cx) {
-        Some(forwarding) => Some(Quoting::Forward {
-          group: forwarding.from,
-          message_id: forwarding.message.id.clone(),
-        }),
-        None => self.quoting.take().map(|message| Quoting::Reply(message.id.clone())),
+        Some(forwarding) => Some(Quoting::Forward(forwarding.message)),
+        None => self.quoting.take().map(Quoting::Reply),
       };
       let files = std::mem::take(&mut self.files);
       self.command(Command::Send {

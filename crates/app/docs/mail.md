@@ -8,6 +8,7 @@
 | `mail_logic.rs` | names, sizes, the split, selection steps, reply recipients, selection after archive, new email addresses |
 | `mail_write.rs`, `mail_compose.rs` | reply box, new email form, writes |
 | `mail_lists.rs` | per-mailbox list state |
+| `mail_selection.rs` | the list's selection, one thread or several |
 | `mail_body.rs` | per-email webview; `impl MailView` with `set_covered`, `apply_cover` |
 | `mail_page.rs` | the HTML page served to the webview |
 | `mail_labels.rs` | label browser |
@@ -21,7 +22,8 @@
 ## Layout and keys
 
 - Reading pane sits beside the list when `root::panel_width` leaves room (`mail_logic::splits`), else in its place. New email uses that same place.
-- Keys bound in `keys.rs` under the "Mail" context: arrows, Enter, Escape.
+- Keys bound in `keys.rs` under the "Mail" context: arrows, Enter, Escape, Select all (`secondary-a`, only while the view itself has the keyboard).
+- Several threads: Shift-click or Shift+arrows select a range from the anchor, Cmd/Ctrl-click adds or removes one, Select all takes every listed thread. Picking several closes the open thread. A bar under the list counts them and acts on them all; Escape, a plain arrow, or a plain click goes back to one.
 - Search field is the window top bar's while Mail is on screen (`MailView::search_field`, drawn by `RootView::search_bar` under a "Mail" key context so `keys::MAIL_LABELS` works from it; Find… focuses it).
   - Its "Input" context keeps those keys while it has the keyboard.
   - Its Escape reaches `RootView::on_escape`, which asks `MailView::dismiss`.
@@ -42,10 +44,10 @@
 
 | Action | Where | Effect |
 |---|---|---|
-| Mark as unread | reading pane head, selected row | back to the list |
-| Archive (Inbox only) | reading pane head, selected row | closes the pane, selects the next thread (`mail_logic::after_removal`) without opening it (opening marks read; Enter opens); Undo bar under the list for 8 s or until the next action |
-| Move to Trash | reading pane head only | moves the open thread to Trash, opens the next (previous at the end), which marks it read; pane closes only when the list is empty |
-| Escape | pane | closes the pane without moving the thread; the narrow pane also has a back arrow |
+| Mark as unread | reading pane head, selected row, selection bar | back to the list |
+| Archive (Inbox only) | reading pane head, selected row, selection bar | closes the pane, selects the next thread (`mail_logic::after_removal`) without opening it (opening marks read; Enter opens); Undo bar under the list for 8 s or until the next action, restoring all of them |
+| Move to Trash | reading pane head, selection bar, Delete or Backspace | the open thread alone: opens the next (previous at the end), which marks it read, and the pane closes only when the list is empty; threads selected in the list: selects the next without opening it. A held key acts once |
+| Escape | pane | leaves one of several selected threads, or closes the pane without moving the thread; the narrow pane also has a back arrow |
 | Reply / Reply all | box under the last email | Reply all only when `mail_logic::adds_people`; addressed by `gchat_core::reply_recipients` |
 | New email | `c`, toolbar | To and Cc chips (`mail_logic::take_addresses`, `address_ok`, `rank_addresses`), subject, body |
 
@@ -53,7 +55,7 @@
 - Form or box closes on `MailWritten(Ok)` (`Store::take_sent`); on `Err` it keeps its text and shows the error.
 - One unsent new email is kept while the app runs when the form is left. Reply drafts stay per thread in the view while the app runs.
 - Rewrite on a reply or new email body uses `rewrite::Kind::Mail` and the same button as Chat.
-- One-letter keys `c u e r a` are the view's own key handler, live only while the view itself has the keyboard: a Mail-context binding would also fire inside its text fields.
+- One-letter keys `c u e r a`, Delete/Backspace (`mail_logic::MailKey`), and Shift+arrows are the view's own key handler, live only while the view itself has the keyboard: a Mail-context binding would also fire inside its text fields.
 
 ## Lists
 

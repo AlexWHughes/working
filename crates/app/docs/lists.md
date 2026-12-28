@@ -27,6 +27,7 @@
 
 - One filter for every layout: `Store::unread_only` narrows whatever `Store::pane` lists; picking a pane never turns it off.
 - Entry points: Unread switch of Home and the Rail, the toggle right of the Messages chips, Unread only in the IRC filter menu.
+- The Google Chat sidebar has its own filter per section instead: a switch on each header but Shortcuts', shown on hover while off and always while on (`Store::toggle_section_unread`). It keeps the section's unread conversations and the open one, pinned or not, drops the Show all row, and says when nothing is unread. Turning it on unfolds the section.
 - `Store::pane` always fits the layout (`Pane::fits`): a section, Mentions, and Starred are panes of the Rail only. `sync_settings` goes back to All when a layout change leaves one.
 
 Where unread shows per filter:

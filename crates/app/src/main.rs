@@ -94,6 +94,7 @@ mod mail_labels;
 mod mail_lists;
 mod mail_logic;
 mod mail_page;
+mod mail_selection;
 mod mail_write;
 mod meet;
 mod meet_body;
