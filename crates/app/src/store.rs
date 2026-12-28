@@ -7,7 +7,7 @@ use gchat_core::fuzzy::Fuzzy;
 use gchat_core::{
   AttachmentKind, Calendar, CalendarEvent, Command, Connection, Core, Event, Group, GroupId, GroupInfo, GroupKind,
   MailCompose, MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox, Message, Micros, Notify,
-  Placement, ReadReceipt, SearchHit, SectionId, Shortcut, SidebarSection, SignOutReason, Snippet, User,
+  Placement, ReadReceipt, RestoreFrom, SearchHit, SectionId, Shortcut, SidebarSection, SignOutReason, Snippet, User,
 };
 use gpui_kit::*;
 
@@ -421,6 +421,8 @@ pub struct MailData {
   writes: VecDeque<MailWrite>,
   /// The user's labels, by name, as the core last listed them.
   pub labels: Arc<Vec<MailLabel>>,
+  /// Unread threads by built-in folder, when Gmail supplies the count.
+  pub folder_unread: Arc<Vec<(Mailbox, u32)>>,
   /// The signature Gmail adds to new emails, when it sets one.
   pub signature_new: Option<MailSignature>,
   /// The signature Gmail adds to answers, when it sets one.
@@ -1213,6 +1215,7 @@ impl Store {
         | Event::MailIncoming(_)
         | Event::MailFailed(_)
         | Event::MailLabels(_)
+        | Event::MailFolderUnread(_)
         | Event::MailSignatures { .. }
           if !self.features.mail => {},
         Event::MailThreads { mailbox, threads, more } => {
@@ -1305,6 +1308,11 @@ impl Store {
         Event::MailLabels(labels) => {
           tracing::debug!(labels = labels.len(), "mail: labels");
           self.mail.labels = labels;
+          changed = true;
+        },
+        Event::MailFolderUnread(counts) => {
+          tracing::debug!(folders = counts.len(), "mail: folder counts");
+          self.mail.folder_unread = counts;
           changed = true;
         },
         Event::EventReminder { event, minutes } => self.remind(event, minutes, window, cx),
@@ -2465,10 +2473,13 @@ impl Store {
     }
   }
 
-  /// Moves a thread to Gmail's Trash. The core takes it out of the lists at once and answers `MailWritten`.
-  pub fn trash_mail(&mut self, thread: String, cx: &mut Context<Self>) {
+  /// Moves the thread to Trash, or back to the inbox from the given folder.
+  pub fn move_mail(&mut self, thread: String, from: Option<RestoreFrom>, cx: &mut Context<Self>) {
     if self.features.mail {
-      self.core.send(Command::TrashMail { thread });
+      self.core.send(match from {
+        Some(from) => Command::RestoreMail { thread, from },
+        None => Command::TrashMail { thread },
+      });
       self.mail.writes.push_back(MailWrite::Change);
       cx.notify();
     }

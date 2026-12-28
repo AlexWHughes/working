@@ -22,9 +22,10 @@ use crate::home::minute_clock;
 use crate::images::Images;
 use crate::mail_body::{Bodies, PageEvent, other_background, serve_image};
 use crate::mail_compose::{ComposeDraft, ComposeForm};
+use crate::mail_folders::MailMenu;
 use crate::mail_logic::{
-  LIST_WIDTH, attachment, display_subject, empty_text, expanded, mailbox_label, mailboxes, one_line, person,
-  recipients_line, senders_line, size_text, splits, step,
+  LIST_WIDTH, ThreadAction, attachment, display_subject, empty_text, expanded, mailbox_label, mailboxes, offers,
+  one_line, person, recipients_line, senders_line, size_text, splits, step,
 };
 use crate::mail_write::{Archived, Draft, ReplyBox};
 use crate::settings::Settings;
@@ -56,7 +57,7 @@ const ROW_HEIGHT: f32 = 76.0;
 pub struct MailView {
   pub(crate) store: Entity<Store>,
   pub(crate) focus: FocusHandle,
-  /// The mailbox the list shows: one of the switcher's, or a search.
+  /// The mailbox, folder, label or search on screen.
   pub(crate) mailbox: Mailbox,
   search: Entity<InputState>,
   /// The thread the arrow keys are on, by id: Enter opens it.
@@ -71,16 +72,16 @@ pub struct MailView {
   active: bool,
   /// The webviews of the emails shown whole.
   pub(crate) bodies: Bodies,
-  /// The labels popover is open (`mail_labels.rs`).
-  pub(crate) labels_open: bool,
-  /// Its filter field.
+  /// Only one toolbar popover can be open at a time.
+  pub(crate) menu: Option<MailMenu>,
+  /// The Labels filter field.
   pub(crate) label_filter: Entity<InputState>,
-  /// Holds the popover's focus trap; its filter field takes the keyboard on opening.
-  pub(crate) labels_focus: FocusHandle,
+  /// The open menu's focus trap. Labels gives the keyboard to its filter.
+  pub(crate) menu_focus: FocusHandle,
   /// Parents whose labels the popover's tree leaves out, by id. Kept while the app runs.
   pub(crate) label_folded: HashSet<String>,
   /// The popover's row the arrows are on.
-  pub(crate) label_pick: Option<usize>,
+  pub(crate) menu_pick: Option<usize>,
   /// The reply being written under the thread open (`mail_write.rs`).
   pub(crate) reply: Option<ReplyBox>,
   /// Replies put aside as their threads closed, by thread, while the app runs.
@@ -120,10 +121,10 @@ impl MailView {
       cx.subscribe_in(&label_filter, window, |this, _, event: &InputEvent, window, cx| match event {
         // Another filter lists other rows: the pick starts again from the first.
         InputEvent::Change => {
-          this.label_pick = None;
+          this.menu_pick = None;
           cx.notify();
         },
-        InputEvent::PressEnter { .. } => this.pick_label(None, window, cx),
+        InputEvent::PressEnter { .. } => this.pick_menu(None, window, cx),
         _ => {},
       }),
     ];
@@ -156,11 +157,11 @@ impl MailView {
       toggled_for: None,
       active: false,
       bodies: Bodies::new(events, images),
-      labels_open: false,
+      menu: None,
       label_filter,
-      labels_focus: cx.focus_handle(),
+      menu_focus: cx.focus_handle(),
       label_folded: HashSet::new(),
-      label_pick: None,
+      menu_pick: None,
       reply: None,
       drafts: HashMap::new(),
       compose: None,
@@ -194,7 +195,7 @@ impl MailView {
     if self.store.read(cx).view != View::Mail {
       return false;
     }
-    if self.close_labels(window, cx) {
+    if self.close_menu(window, cx) {
       return true;
     }
     if self.leave_compose(window, cx) {
@@ -232,7 +233,7 @@ impl MailView {
     self.active = shown;
     if !shown {
       self.bodies.clear();
-      self.labels_open = false;
+      self.menu = None;
       self.stash_compose(cx);
     }
     if open != self.toggled_for {
@@ -257,11 +258,12 @@ impl MailView {
       .map_or_default(|list| list.threads.clone())
   }
 
-  /// The list, with the Undo bar of an archive under it while it shows.
+  /// The Undo bar floats over the list without changing its viewport.
   fn list_column(&self, cx: &Context<Self>) -> AnyElement {
-    v_flex()
+    div()
+      .relative()
       .size_full()
-      .child(div().flex_1().min_h_0().child(self.list(cx)))
+      .child(self.list(cx))
       .children(self.undo_bar(cx))
       .into_any_element()
   }
@@ -385,11 +387,10 @@ impl MailView {
 
   // Keys.
 
-  /// Moves the selection one thread down or up the list, and shows it; the pick of the labels popover while it is
-  /// open, as the arrows reach the view from its filter field.
+  /// Moves the pick in the active toolbar menu, or the thread selection when both menus are closed.
   fn select_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-    if self.labels_open {
-      self.step_label(forward, cx);
+    if let Some(menu) = self.menu {
+      self.step_menu(menu, forward, cx);
       return;
     }
     let threads = self.threads(cx);
@@ -408,7 +409,9 @@ impl MailView {
   }
 
   fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(id) = self.selected.clone() {
+    if self.menu.is_some() {
+      self.pick_menu(None, window, cx);
+    } else if let Some(id) = self.selected.clone() {
       self.open_thread(id, window, cx);
     }
   }
@@ -484,8 +487,17 @@ impl MailView {
       .px_4()
       .gap_2()
       .items_center()
+      .when(self.menu.is_some(), |bar| {
+        bar.on_mouse_down(
+          MouseButton::Left,
+          cx.listener(|this, _, window, cx| {
+            this.close_menu(window, cx);
+          }),
+        )
+      })
       .child(self.compose_control(cx))
       .child(self.switcher(cx))
+      .child(self.folders_control(cx))
       .children(self.labels_control(cx))
       .child(div().flex_1().min_w_0().flex().justify_end().children(self.status(cx)))
   }
@@ -600,7 +612,7 @@ impl MailView {
               .when(thread.attachments, |marks| marks.child(icon(Icon::Paperclip, 13., MUTED)))
               .when(thread.starred, |marks| marks.child(icon(Icon::Star, 13., AMBER)))
               .child(div().size(px(7.)).rounded_full().when(unread, |dot| dot.bg(rgb(ACCENT))))
-              .when(selected, |marks| marks.child(self.thread_actions(&thread.id, cx))),
+              .when(selected, |marks| marks.children(self.thread_actions(&thread.id, cx))),
           ),
       );
     div().h(px(ROW_HEIGHT)).w_full().px_2().py_0p5().child(row).into_any_element()
@@ -654,22 +666,29 @@ impl MailView {
         .on_click(cx.listener(|this, _, window, cx| this.close_thread(window, cx)))
         .child(icon(Icon::ArrowLeft, 16., MUTED))
     });
+    // Keep actions on the first line even when the subject wraps, so the last button stays under the pointer.
+    let first_line = px(30.);
     let title = div()
       .flex_1()
       .min_w_0()
       .text_size(FONT_TITLE)
+      .line_height(first_line)
       .font_weight(FontWeight::SEMIBOLD)
       .text_color(rgb(TEXT))
       .child(emoji_font::text(subject));
-    let star = thread.filter(|thread| thread.starred).map(|_| icon(Icon::Star, 16., AMBER));
-    let header = h_flex().flex_shrink_0().px_4().py_3().gap_2().items_center();
-    // Move to Trash ends the head's group only: the selected row's actions leave it out. A thin rule sets it apart from
-    // the others, centered on their line, the same gap and margin on both sides.
-    let actions = mail.open.as_deref().map(|open| {
-      self
-        .thread_actions(open, cx)
-        .child(div().w(px(1.)).h(px(16.)).mx_1().flex_shrink_0().bg(rgb(BORDER)))
-        .child(Self::trash_button(open, cx))
+    let star = thread
+      .filter(|thread| thread.starred)
+      .map(|_| h_flex().h(first_line).flex_shrink_0().child(icon(Icon::Star, 16., AMBER)));
+    let header = h_flex().flex_shrink_0().px_4().py_3().gap_2().items_start();
+    // Only the reading pane offers a folder move. A thin rule sets it apart from the shared actions.
+    let actions = mail.open.as_deref().and_then(|open| {
+      self.thread_actions(open, cx).map(|actions| {
+        actions.h(first_line).when_some(self.move_button(open, cx), |row, button| {
+          row
+            .child(div().w(px(1.)).h(px(16.)).mx_1().flex_shrink_0().bg(rgb(BORDER)))
+            .child(button)
+        })
+      })
     });
     let header = header.children(back).child(title).children(star).children(actions);
     let body = match &mail.messages {
@@ -706,7 +725,16 @@ impl MailView {
       .size_full()
       .overflow_y_scroll()
       .track_scroll(&self.reader_scroll)
-      .child(v_flex().px_4().pb_4().gap_2().children(cards).child(self.reply_area(cx)))
+      .child(
+        v_flex()
+          .px_4()
+          .pb_4()
+          .gap_2()
+          .children(cards)
+          .when(offers(&self.mailbox, ThreadAction::Respond), |list| {
+            list.child(self.reply_area(cx))
+          }),
+      )
       .into_any_element()
   }
 
@@ -843,14 +871,14 @@ impl MailView {
             )
           }),
       )
-      .children(contrast)
       .child(
         div()
           .flex_shrink_0()
           .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(full_time(message.time)),
-      );
+      )
+      .children(contrast);
     let files = message
       .attachments
       .iter()
@@ -1057,6 +1085,6 @@ impl Render for MailView {
       }))
       .child(self.toolbar(cx))
       .child(div().flex_1().min_h_0().border_t_1().border_color(rgb(BORDER)).child(body))
-      .children(self.labels_backdrop(cx))
+      .children(self.menu_backdrop(cx))
   }
 }

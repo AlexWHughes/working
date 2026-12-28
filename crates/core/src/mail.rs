@@ -34,8 +34,8 @@ use wreq::header::HeaderValue;
 use crate::browser::{self, Kind};
 use crate::http::{Landing, ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
 use crate::model::{
-  MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailForward, MailLabel, MailMessage, MailReply,
-  MailSignature, MailThread, Mailbox, Micros,
+  MailAddress, MailAttachment, MailBody, MailCategory, MailCompose, MailDraft, MailForward, MailLabel, MailMessage,
+  MailReply, MailSignature, MailThread, Mailbox, Micros, RestoreFrom,
 };
 
 const ORIGIN: &str = "https://mail.google.com";
@@ -162,6 +162,7 @@ const LABEL_ARCHIVED: &str = "^a";
 /// does (a captured `s` op: `[["^k"], ["^ri_hl", "^i", …, "^a", …], [every message id]]`). The thread leaves every
 /// mailbox but Trash; Gmail deletes it for good 30 days later.
 const LABEL_TRASH: &str = "^k";
+const LABEL_SPAM: &str = "^s";
 
 // A message as a send carries it (`OP_SEND`'s first entry), by slot.
 const SENT_ID: usize = 0;
@@ -317,6 +318,20 @@ const LABEL_STARRED: &str = "^t";
 /// A draft Gmail holds, not sent (an `fd` summary's labels).
 const LABEL_DRAFT: &str = "^r";
 
+/// Built-in folders with a known unread row in `bv`. The category counts cover all mail, not just inbox tabs.
+pub(crate) const FOLDER_LABELS: [(&str, Mailbox); 10] = [
+  ("^io_im", Mailbox::Important),
+  ("^scheduled", Mailbox::Scheduled),
+  (LABEL_DRAFT, Mailbox::Drafts),
+  (LABEL_SPAM, Mailbox::Spam),
+  (LABEL_TRASH, Mailbox::Trash),
+  ("^assistive_purchase", Mailbox::Category(MailCategory::Purchases)),
+  ("^smartlabel_social", Mailbox::Category(MailCategory::Social)),
+  ("^smartlabel_notification", Mailbox::Category(MailCategory::Updates)),
+  ("^smartlabel_group", Mailbox::Category(MailCategory::Forums)),
+  ("^smartlabel_promo", Mailbox::Category(MailCategory::Promotions)),
+];
+
 /// What a sync call answers when it fails: `["er", null, null, null, null, <http status>, ...]`.
 const ERROR_TAG: &str = "er";
 const ERROR_STATUS: &[usize] = &[5];
@@ -344,6 +359,10 @@ pub struct ThreadPage {
   pub inbox_unread: Option<u32>,
   /// The user's labels by name, when the answer carried them (every list answer seen does).
   pub labels: Option<Vec<MailLabel>>,
+  /// Unread threads by built-in folder, when the answer has counts.
+  pub folder_unread: Option<Vec<(Mailbox, u32)>>,
+  /// Memberships hidden by Spam or Trash, keyed by thread id for a move back to the inbox.
+  pub restore_lists: HashMap<String, Vec<Mailbox>>,
 }
 
 /// Gmail for the session in `cookies.json`. Cheap to make: the session opens on the first call.
@@ -407,7 +426,16 @@ impl Client {
         }
       })
       .await?;
-    thread_page(&answer)
+    let mut page = thread_page(&answer)?;
+    if matches!(mailbox, Mailbox::Trash | Mailbox::Spam) {
+      for (entry, thread) in items(&answer, LIST_THREADS).iter().zip(&page.threads) {
+        let lists = restore_lists(entry);
+        if !lists.is_empty() {
+          page.restore_lists.insert(thread.id.clone(), lists);
+        }
+      }
+    }
+    Ok(page)
   }
 
   /// A thread's emails, oldest first. Leaves them unread.
@@ -485,6 +513,16 @@ impl Client {
       .with_session(|session| async move {
         let ids = session.message_ids(thread).await?;
         session.write(thread, vec![trash_op(&ids)], false).await
+      })
+      .await
+  }
+
+  /// Puts every message back in the inbox and removes only the source folder's label.
+  pub async fn restore(&self, thread: &str, from: RestoreFrom) -> Result<()> {
+    self
+      .with_session(|session| async move {
+        let ids = session.message_ids(thread).await?;
+        session.write(thread, vec![restore_op(&ids, from)], false).await
       })
       .await
   }
@@ -1415,12 +1453,23 @@ fn jar(cookies: &[SessionCookie]) -> Jar {
 
 /// Gmail's search for a mailbox. A label goes by its id (`in:^x_…`), which holds for any name: spaces, slashes, and
 /// accents need no escaping.
-fn query(mailbox: &Mailbox) -> String {
+pub(crate) fn query(mailbox: &Mailbox) -> String {
   match mailbox {
     Mailbox::Inbox => "in:inbox".into(),
     Mailbox::Starred => "is:starred".into(),
     Mailbox::Sent => "in:sent".into(),
     Mailbox::All => "in:all".into(),
+    Mailbox::Snoozed => "in:snoozed".into(),
+    Mailbox::Important => "is:important".into(),
+    Mailbox::Scheduled => "in:scheduled".into(),
+    Mailbox::Drafts => "in:drafts".into(),
+    Mailbox::Spam => "in:spam".into(),
+    Mailbox::Trash => "in:trash".into(),
+    Mailbox::Category(MailCategory::Purchases) => "category:purchases".into(),
+    Mailbox::Category(MailCategory::Social) => "category:social".into(),
+    Mailbox::Category(MailCategory::Updates) => "category:updates".into(),
+    Mailbox::Category(MailCategory::Forums) => "category:forums".into(),
+    Mailbox::Category(MailCategory::Promotions) => "category:promotions".into(),
     Mailbox::Label(id) => format!("in:{id}"),
     Mailbox::Search(text) => text.clone(),
   }
@@ -1551,11 +1600,42 @@ fn thread_page(answer: &Value) -> Result<ThreadPage> {
     labels
   });
   Ok(ThreadPage {
+    restore_lists: HashMap::new(),
     threads,
     more: at(answer, LIST_END).as_u64() == Some(LIST_MORE),
     inbox_unread: unread_of(LABEL_INBOX),
+    folder_unread: (!counts.is_empty()).then(|| {
+      FOLDER_LABELS
+        .into_iter()
+        .filter_map(|(id, mailbox)| Some((mailbox, unread_of(id)?)))
+        .collect()
+    }),
     labels,
   })
+}
+
+/// Ordinary lists whose labels survive a move to Spam or Trash. A label on any message includes the thread.
+fn restore_lists(entry: &Value) -> Vec<Mailbox> {
+  let mut lists = Vec::new();
+  for message in items(entry, THREAD_MESSAGES) {
+    for id in items(message, LISTED_LABELS).iter().filter_map(Value::as_str) {
+      let mailbox = match id {
+        LABEL_TRASH | LABEL_SPAM => continue,
+        "^f" => Mailbox::Sent,
+        id if id.starts_with(USER_LABEL_PREFIX) => Mailbox::Label(id.to_string()),
+        _ => {
+          let Some((_, mailbox)) = FOLDER_LABELS.into_iter().find(|(label, _)| *label == id) else {
+            continue;
+          };
+          mailbox
+        },
+      };
+      if !lists.contains(&mailbox) {
+        lists.push(mailbox);
+      }
+    }
+  }
+  lists
 }
 
 fn thread_from(entry: &Value) -> Option<MailThread> {
@@ -1679,6 +1759,15 @@ fn star_op(ids: &[String], starred: bool) -> Value {
 /// Moving to Trash as Gmail's Delete does: `^k` on every one of the emails `ids`, the inbox off.
 fn trash_op(ids: &[String]) -> Value {
   label_op(&[LABEL_TRASH], &[LABEL_INBOX], ids)
+}
+
+/// Moves all emails to the inbox without changing their read or unseen marks.
+fn restore_op(ids: &[String], from: RestoreFrom) -> Value {
+  let remove = match from {
+    RestoreFrom::Trash => LABEL_TRASH,
+    RestoreFrom::Spam => LABEL_SPAM,
+  };
+  label_op(&[LABEL_INBOX], &[remove], ids)
 }
 
 /// The user's labels `add` put on and `remove` taken off every one of the emails `ids`. `check_user_labels` first.
@@ -2682,14 +2771,20 @@ pub(crate) fn append_older(held: &mut Vec<MailThread>, older: Vec<MailThread>) {
 /// How long a written change still corrects list answers asked for before it was written.
 const CHANGE_KEPT: Duration = Duration::from_secs(120);
 
+#[derive(Clone, Copy, Debug)]
+enum FolderMove {
+  Trash,
+  Restore(RestoreFrom),
+}
+
 /// One thread's change the user made: what it is now, and when Gmail had it.
 #[derive(Debug, Default)]
 struct Change {
   unread: Option<bool>,
   in_inbox: Option<bool>,
   starred: Option<bool>,
-  /// Moved to Trash: out of every list.
-  trashed: bool,
+  /// A move out of ordinary mail, or back into it from Spam or Trash.
+  moved: Option<FolderMove>,
   /// The tick and time it was written; `None` while it is on its way.
   written: Option<(u64, std::time::Instant)>,
 }
@@ -2729,7 +2824,16 @@ impl Changes {
   /// The user moved `thread` to Trash.
   pub(crate) fn note_trashed(&mut self, thread: &str) {
     let change = self.held.entry(thread.to_string()).or_default();
-    change.trashed = true;
+    change.moved = Some(FolderMove::Trash);
+    change.in_inbox = Some(false);
+    change.written = None;
+  }
+
+  /// A restore supersedes an earlier Trash operation, including while a read is in flight.
+  pub(crate) fn note_restored(&mut self, thread: &str, from: RestoreFrom) {
+    let change = self.held.entry(thread.to_string()).or_default();
+    change.moved = Some(FolderMove::Restore(from));
+    change.in_inbox = Some(true);
     change.written = None;
   }
 
@@ -2750,7 +2854,8 @@ impl Changes {
   /// after the request went out, shows in its threads (an archived thread leaves an inbox list, a trashed one every
   /// list), and the inbox count moves to match. A count the answer cannot vouch for (any other list's, or labels')
   /// is left out.
-  pub(crate) fn apply(&mut self, page: &mut ThreadPage, inbox: bool, requested: u64) {
+  pub(crate) fn apply(&mut self, page: &mut ThreadPage, mailbox: &Mailbox, requested: u64, held: &[MailThread]) {
+    let inbox = *mailbox == Mailbox::Inbox;
     self
       .held
       .retain(|_, change| change.written.is_none_or(|(_, at)| at.elapsed() < CHANGE_KEPT));
@@ -2759,7 +2864,12 @@ impl Changes {
       return;
     }
     page.labels = None;
-    if !inbox {
+    page.folder_unread = None;
+    let restoring = self
+      .held
+      .values()
+      .any(|change| stale(change) && matches!(change.moved, Some(FolderMove::Restore(_))));
+    if !inbox || restoring {
       page.inbox_unread = None;
     }
     let mut more: i64 = 0;
@@ -2768,7 +2878,12 @@ impl Changes {
         return true;
       };
       let was_unread = thread.unread;
-      if change.trashed || (inbox && change.in_inbox == Some(false)) {
+      let moved_out = match change.moved {
+        Some(FolderMove::Trash) => *mailbox != Mailbox::Trash,
+        Some(FolderMove::Restore(from)) => *mailbox == from.mailbox(),
+        None => false,
+      };
+      if moved_out || (inbox && change.in_inbox == Some(false)) {
         more -= i64::from(was_unread);
         return false;
       }
@@ -2781,6 +2896,20 @@ impl Changes {
       }
       true
     });
+    // An older first page can omit a thread just put back. Preserve only memberships already shown locally.
+    if restoring {
+      for thread in held {
+        if self
+          .held
+          .get(&thread.id)
+          .is_some_and(|change| stale(change) && matches!(change.moved, Some(FolderMove::Restore(_))))
+          && !page.threads.iter().any(|item| item.id == thread.id)
+        {
+          let index = page.threads.partition_point(|item| item.time >= thread.time);
+          page.threads.insert(index, thread.clone());
+        }
+      }
+    }
     if inbox {
       page.inbox_unread = page
         .inbox_unread
@@ -3107,6 +3236,8 @@ mod tests {
         more: false,
         inbox_unread: Some(2),
         labels: None,
+        folder_unread: Some(Vec::new()),
+        restore_lists: HashMap::new(),
       }
     );
   }
@@ -3133,6 +3264,31 @@ mod tests {
       ),
       827_189
     ])
+  }
+
+  #[test]
+  fn folder_counts_use_unread_not_totals_or_inbox_tabs() {
+    let mut answer = list_answer(Value::Null, 2);
+    answer[6] = json!([[
+      ["^s", 3, 42],
+      ["^k", 0, 2],
+      ["^r", 0, 5],
+      ["^smartlabel_notification", 12, 40],
+      ["^sq_ig_i_notification", 1, 8],
+      ["^assistive_purchase", 4, 5],
+      ["^io_im", 5, 11]
+    ]]);
+    assert_eq!(
+      thread_page(&answer).unwrap().folder_unread.unwrap(),
+      [
+        (Mailbox::Important, 5),
+        (Mailbox::Drafts, 0),
+        (Mailbox::Spam, 3),
+        (Mailbox::Trash, 0),
+        (Mailbox::Category(MailCategory::Purchases), 4),
+        (Mailbox::Category(MailCategory::Updates), 12),
+      ]
+    );
   }
 
   #[test]
@@ -3487,6 +3643,17 @@ mod tests {
     assert_eq!(query(&Mailbox::Starred), "is:starred");
     assert_eq!(query(&Mailbox::Sent), "in:sent");
     assert_eq!(query(&Mailbox::All), "in:all");
+    assert_eq!(query(&Mailbox::Snoozed), "in:snoozed");
+    assert_eq!(query(&Mailbox::Important), "is:important");
+    assert_eq!(query(&Mailbox::Scheduled), "in:scheduled");
+    assert_eq!(query(&Mailbox::Drafts), "in:drafts");
+    assert_eq!(query(&Mailbox::Spam), "in:spam");
+    assert_eq!(query(&Mailbox::Trash), "in:trash");
+    assert_eq!(query(&Mailbox::Category(MailCategory::Purchases)), "category:purchases");
+    assert_eq!(query(&Mailbox::Category(MailCategory::Social)), "category:social");
+    assert_eq!(query(&Mailbox::Category(MailCategory::Updates)), "category:updates");
+    assert_eq!(query(&Mailbox::Category(MailCategory::Forums)), "category:forums");
+    assert_eq!(query(&Mailbox::Category(MailCategory::Promotions)), "category:promotions");
   }
 
   #[test]
@@ -3889,6 +4056,8 @@ mod tests {
       more: false,
       inbox_unread: Some(unread),
       labels: Some(Vec::new()),
+      folder_unread: Some(vec![(Mailbox::Important, unread)]),
+      restore_lists: HashMap::new(),
     }
   }
 
@@ -3899,24 +4068,25 @@ mod tests {
     changes.note("a", Some(false), None);
     changes.note("b", None, Some(false));
     let mut page = inbox_page(vec![thread("a", 30, true), thread("b", 20, true), thread("c", 10, true)], 3);
-    changes.apply(&mut page, true, early);
+    changes.apply(&mut page, &Mailbox::Inbox, early, &[]);
     assert_eq!(ids(&page.threads), ["a", "c"]);
     assert!(!page.threads[0].unread);
     assert_eq!(page.inbox_unread, Some(1), "a read, b archived");
     assert_eq!(page.labels, None, "label counts from before the change are left out");
+    assert_eq!(page.folder_unread, None);
 
     // Written, then asked for: Gmail's answer has the change and is taken as it is.
     changes.written("a");
     changes.written("b");
     let late = changes.request();
     let mut fresh = inbox_page(vec![thread("a", 30, false), thread("c", 10, true)], 1);
-    changes.apply(&mut fresh, true, late);
+    changes.apply(&mut fresh, &Mailbox::Inbox, late, &[]);
     assert_eq!(fresh.inbox_unread, Some(1));
     assert_eq!(fresh.labels, Some(Vec::new()));
 
     // An answer asked for before the write, arriving after it, is still corrected.
     let mut stale = inbox_page(vec![thread("a", 30, true), thread("b", 20, true)], 2);
-    changes.apply(&mut stale, true, early);
+    changes.apply(&mut stale, &Mailbox::Inbox, early, &[]);
     assert_eq!(ids(&stale.threads), ["a"]);
     assert_eq!(stale.inbox_unread, Some(0));
   }
@@ -3927,12 +4097,12 @@ mod tests {
     let early = changes.request();
     changes.note("a", Some(true), None);
     let mut other = inbox_page(vec![thread("a", 30, false)], 4);
-    changes.apply(&mut other, false, early);
+    changes.apply(&mut other, &Mailbox::All, early, &[]);
     assert!(other.threads[0].unread);
     assert_eq!(other.inbox_unread, None, "another list's inbox count may predate the change");
     changes.forget("a");
     let mut page = inbox_page(vec![thread("a", 30, false)], 4);
-    changes.apply(&mut page, true, early);
+    changes.apply(&mut page, &Mailbox::Inbox, early, &[]);
     assert!(!page.threads[0].unread);
     assert_eq!(page.inbox_unread, Some(4));
   }
@@ -3943,13 +4113,13 @@ mod tests {
     let early = changes.request();
     changes.note_starred("a", true);
     let mut page = inbox_page(vec![thread("a", 30, true), thread("b", 20, false)], 1);
-    changes.apply(&mut page, true, early);
+    changes.apply(&mut page, &Mailbox::Inbox, early, &[]);
     assert!(page.threads[0].starred && !page.threads[1].starred);
     assert_eq!(page.inbox_unread, Some(1), "a star moves no count");
     changes.written("a");
     let late = changes.request();
     let mut fresh = inbox_page(vec![thread("a", 30, true)], 1);
-    changes.apply(&mut fresh, true, late);
+    changes.apply(&mut fresh, &Mailbox::Inbox, late, &[]);
     assert!(!fresh.threads[0].starred, "an answer asked for after the write is Gmail's own");
   }
 
@@ -3959,12 +4129,12 @@ mod tests {
     let early = changes.request();
     changes.note_trashed("a");
     let mut inbox = inbox_page(vec![thread("a", 30, true), thread("b", 20, true)], 2);
-    changes.apply(&mut inbox, true, early);
+    changes.apply(&mut inbox, &Mailbox::Inbox, early, &[]);
     assert_eq!(ids(&inbox.threads), ["b"]);
     assert_eq!(inbox.inbox_unread, Some(1), "the trashed thread was unread");
     assert_eq!(inbox.labels, None, "label counts from before the trash are left out");
     let mut other = inbox_page(vec![thread("a", 30, false), thread("c", 10, false)], 4);
-    changes.apply(&mut other, false, early);
+    changes.apply(&mut other, &Mailbox::All, early, &[]);
     assert_eq!(
       ids(&other.threads),
       ["c"],
@@ -3976,16 +4146,47 @@ mod tests {
     changes.written("a");
     let late = changes.request();
     let mut trash = inbox_page(vec![thread("a", 30, false)], 1);
-    changes.apply(&mut trash, false, late);
+    changes.apply(&mut trash, &Mailbox::All, late, &[]);
     assert_eq!(ids(&trash.threads), ["a"]);
 
     // Gmail did not take it: answers show the thread again.
     changes.note_trashed("b");
     changes.forget("b");
     let mut back = inbox_page(vec![thread("b", 20, true)], 1);
-    changes.apply(&mut back, true, late);
+    changes.apply(&mut back, &Mailbox::Inbox, late, &[]);
     assert_eq!(ids(&back.threads), ["b"]);
     assert_eq!(back.inbox_unread, Some(1));
+  }
+
+  #[test]
+  fn restoring_preserves_other_labels_and_moves_every_message() {
+    let ids = vec!["msg-f:1".to_string(), "msg-f:2".to_string()];
+    for (from, remove) in [(RestoreFrom::Trash, "^k"), (RestoreFrom::Spam, "^s")] {
+      assert_eq!(restore_op(&ids, from)[OP_LABELS], json!([["^i"], [remove], ids]));
+    }
+    let message = listed_message("msg-f:1", Value::Null, &["^k", "^x_12", "^io_im", "^f"], Value::Null);
+    let entry = listed_thread("thread-f:1", "", "", 10, json!([message, message]));
+    assert_eq!(
+      restore_lists(&entry),
+      [Mailbox::Label("^x_12".into()), Mailbox::Important, Mailbox::Sent]
+    );
+  }
+
+  #[test]
+  fn restoring_survives_stale_source_and_inbox_reads() {
+    for from in [RestoreFrom::Trash, RestoreFrom::Spam] {
+      let mut changes = Changes::default();
+      let early = changes.request();
+      changes.note_trashed("a");
+      changes.note_restored("a", from);
+      let mut source = inbox_page(vec![thread("a", 30, true)], 0);
+      changes.apply(&mut source, &from.mailbox(), early, &[]);
+      assert_eq!(source.threads, Vec::<MailThread>::new());
+      let mut inbox = inbox_page(vec![thread("b", 10, false)], 0);
+      changes.apply(&mut inbox, &Mailbox::Inbox, early, &[thread("a", 30, true)]);
+      assert_eq!(ids(&inbox.threads), ["a", "b"]);
+      assert_eq!(inbox.inbox_unread, None);
+    }
   }
 
   #[test]

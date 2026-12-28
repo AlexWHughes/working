@@ -56,7 +56,8 @@
 
 - Not the official Gmail API (it refuses cookie auth): the web page's sync JSON (`bv`, `fd`, `s`) and `/_/upload`. Field map in `docs/gmail-protocol.md`.
 - Send only: `GET mail.google.com/mail/u/0/`, `POST /sync/u/0/i/bv`, `/i/fd`, `/i/s` for the documented changes, `/_/upload` and its answered URL, and GETs of attachment and image URLs from an answer.
-- Label changes only: read, unread, archive, inbox, Trash, star, and the user's own `^x_…` labels. No permanent delete, no spam, no making or deleting a label, never the web client's bulk `^us` removal.
+- Built-in folders and categories are Gmail searches. Keep their unread counts (`MailFolderUnread`) separate from the user’s own `MailLabels`. Only the inbox starts the watch and feeds new mail notifications.
+- Label changes only: read, unread, archive, inbox, Trash, Move to inbox from Trash, Not spam, star, and the user's own `^x_…` labels. Never report spam, permanently delete, make or delete labels, or send the web client's bulk `^us` removal.
 - Drafts only: a new thread's, a reply's (saved right before send), and an agent's that Working holds. Never change or discard a draft Working does not hold.
 - A forward is a new email on a new thread, never the web client's in-thread forward.
 - Never open Gmail in a browser: the web client clears unseen marks.
@@ -81,7 +82,7 @@
 - Mail tools answer only while `Engine::mail_on` ("Mail is turned off in Working." otherwise, without contacting Gmail), and stay listed either way.
 - Mail writes refuse in this order: `mail_write` off, then read-only, then Mail off.
 - Agent mail writes answer on their own channel (`MailJob::Write::answer`), never `Event::MailWritten`, which the app matches to its own commands.
-- Batch mail tools (archive, mark, star, trash, label) write each thread in turn and are an error only when none succeeded.
+- Batch mail tools (archive, mark, star, trash, restore, not spam, label) write each thread in turn and are an error only when none succeeded.
 - Agent calendar writes send no `CalendarWritten`; the reminder watch and the shown range read events again.
 - Meet call tools go through `meet::live`, since the call runs in the app's window.
 
@@ -90,7 +91,7 @@
 - Joining a call and sharing the screen in one: a call needs its window, which owns the microphone and the speaker, and a share needs the system's picker, which only a person answers. `start_meet` answers the link and sends no `MeetStarted`.
 - A presence that sticks: the app sets presence again from its own activity settings.
 - Unblocking a space, blocking a group chat or an app, and deleting a one-to-one DM: not captured from the web client, refused by the engine.
-- Taking a thread out of Gmail's Trash and hiding calendars in the view: the core has no such write; the second is a display setting of the app.
+- Hiding calendars in the view is a display setting of the app, not a calendar write.
 
 ## Deeper references
 

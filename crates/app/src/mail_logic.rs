@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use gchat_core::fuzzy::Fuzzy;
-use gchat_core::{Attachment, AttachmentKind, MailAddress, MailAttachment, MailLabel, Mailbox};
+use gchat_core::{Attachment, AttachmentKind, MailAddress, MailAttachment, MailCategory, MailLabel, Mailbox};
 
 /// Width of the thread list while the reading pane is beside it.
 pub const LIST_WIDTH: f32 = 380.0;
@@ -17,13 +17,24 @@ pub const fn mailboxes() -> [Mailbox; 4] {
   [Mailbox::Inbox, Mailbox::Starred, Mailbox::Sent, Mailbox::All]
 }
 
-/// The switcher's name for a mailbox.
+/// The mailbox name in the toolbar and folder list.
 pub fn mailbox_label(mailbox: &Mailbox) -> String {
   match mailbox {
     Mailbox::Inbox => tr!("mail.inbox").into(),
     Mailbox::Starred => tr!("common.starred").into(),
     Mailbox::Sent => tr!("mail.sent").into(),
     Mailbox::All => tr!("mail.all").into(),
+    Mailbox::Snoozed => tr!("mail.snoozed").into(),
+    Mailbox::Important => tr!("mail.important").into(),
+    Mailbox::Scheduled => tr!("mail.scheduled").into(),
+    Mailbox::Drafts => tr!("mail.drafts").into(),
+    Mailbox::Spam => tr!("mail.spam").into(),
+    Mailbox::Trash => tr!("mail.trash_folder").into(),
+    Mailbox::Category(MailCategory::Purchases) => tr!("mail.purchases").into(),
+    Mailbox::Category(MailCategory::Social) => tr!("mail.social").into(),
+    Mailbox::Category(MailCategory::Updates) => tr!("mail.updates").into(),
+    Mailbox::Category(MailCategory::Forums) => tr!("mail.forums").into(),
+    Mailbox::Category(MailCategory::Promotions) => tr!("mail.promotions").into(),
     Mailbox::Label(_) => tr!("mail.label").into(),
     Mailbox::Search(query) => tr!("mail.results", query = query),
   }
@@ -36,8 +47,41 @@ pub fn empty_text(mailbox: &Mailbox) -> String {
     Mailbox::Starred => tr!("mail.empty_starred").into(),
     Mailbox::Sent => tr!("mail.empty_sent").into(),
     Mailbox::All => tr!("mail.empty_all").into(),
+    Mailbox::Snoozed => tr!("mail.empty_snoozed").into(),
+    Mailbox::Important => tr!("mail.empty_important").into(),
+    Mailbox::Scheduled => tr!("mail.empty_scheduled").into(),
+    Mailbox::Drafts => tr!("mail.empty_drafts").into(),
+    Mailbox::Spam => tr!("mail.empty_spam").into(),
+    Mailbox::Trash => tr!("mail.empty_trash_folder").into(),
+    Mailbox::Category(MailCategory::Purchases) => tr!("mail.empty_purchases").into(),
+    Mailbox::Category(MailCategory::Social) => tr!("mail.empty_social").into(),
+    Mailbox::Category(MailCategory::Updates) => tr!("mail.empty_updates").into(),
+    Mailbox::Category(MailCategory::Forums) => tr!("mail.empty_forums").into(),
+    Mailbox::Category(MailCategory::Promotions) => tr!("mail.empty_promotions").into(),
     Mailbox::Label(_) => tr!("mail.empty_label").into(),
     Mailbox::Search(query) => tr!("mail.empty_results", query = query),
+  }
+}
+
+/// Actions on a thread. Reply, Reply all and Forward all require sent mail.
+#[derive(Clone, Copy)]
+pub enum ThreadAction {
+  Archive,
+  Trash,
+  MoveToInbox,
+  NotSpam,
+  MarkUnread,
+  Respond,
+}
+
+/// The reading pane, selected row and keyboard offer the same actions throughout a folder.
+pub const fn offers(mailbox: &Mailbox, action: ThreadAction) -> bool {
+  match action {
+    ThreadAction::Archive => matches!(mailbox, Mailbox::Inbox),
+    ThreadAction::Trash => !matches!(mailbox, Mailbox::Trash | Mailbox::Spam | Mailbox::Drafts | Mailbox::Scheduled),
+    ThreadAction::MoveToInbox => matches!(mailbox, Mailbox::Trash),
+    ThreadAction::NotSpam => matches!(mailbox, Mailbox::Spam),
+    ThreadAction::MarkUnread | ThreadAction::Respond => !matches!(mailbox, Mailbox::Drafts | Mailbox::Scheduled),
   }
 }
 
@@ -617,6 +661,48 @@ mod tests {
     assert_eq!(mailbox_label(&search), "Results for \"from:jpark@example.com\"");
     assert_eq!(empty_text(&search), "No mail matches \"from:jpark@example.com\"");
     assert_eq!(empty_text(&Mailbox::Inbox), "Your inbox is empty");
+    for (mailbox, name, empty) in [
+      (Mailbox::Snoozed, "Snoozed", "No snoozed mail"),
+      (Mailbox::Important, "Important", "No important mail"),
+      (Mailbox::Scheduled, "Scheduled", "No scheduled mail"),
+      (Mailbox::Drafts, "Drafts", "No drafts"),
+      (Mailbox::Spam, "Spam", "No spam"),
+      (Mailbox::Trash, "Trash", "Trash is empty"),
+      (Mailbox::Category(MailCategory::Purchases), "Purchases", "No purchases"),
+      (Mailbox::Category(MailCategory::Social), "Social", "No social mail"),
+      (Mailbox::Category(MailCategory::Updates), "Updates", "No updates"),
+      (Mailbox::Category(MailCategory::Forums), "Forums", "No forum mail"),
+      (Mailbox::Category(MailCategory::Promotions), "Promotions", "No promotions"),
+    ] {
+      assert_eq!(mailbox_label(&mailbox), name);
+      assert_eq!(empty_text(&mailbox), empty);
+    }
+  }
+
+  #[test]
+  fn thread_actions_follow_the_folder_not_the_selected_thread() {
+    use ThreadAction::{Archive, MarkUnread, MoveToInbox, NotSpam, Respond, Trash};
+
+    let actions =
+      |mailbox| [Archive, Trash, MarkUnread, Respond, MoveToInbox, NotSpam].map(|action| offers(&mailbox, action));
+    assert_eq!(actions(Mailbox::Inbox), [true, true, true, true, false, false]);
+    for mailbox in [Mailbox::Drafts, Mailbox::Scheduled] {
+      assert_eq!(actions(mailbox), [false; 6]);
+    }
+    assert_eq!(actions(Mailbox::Spam), [false, false, true, true, false, true]);
+    assert_eq!(actions(Mailbox::Trash), [false, false, true, true, true, false]);
+    for mailbox in [
+      Mailbox::Starred,
+      Mailbox::Sent,
+      Mailbox::All,
+      Mailbox::Label("Label_1".into()),
+      Mailbox::Search("notes".into()),
+      Mailbox::Important,
+      Mailbox::Snoozed,
+      Mailbox::Category(MailCategory::Updates),
+    ] {
+      assert_eq!(actions(mailbox), [false, true, true, true, false, false]);
+    }
   }
 }
 

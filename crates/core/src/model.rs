@@ -1394,6 +1394,40 @@ pub struct MailAddress {
   pub email: String,
 }
 
+/// The folder a thread leaves on its way back to the inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreFrom {
+  /// Move to inbox.
+  Trash,
+  /// Not spam.
+  Spam,
+}
+
+impl RestoreFrom {
+  /// The list that loses the thread.
+  pub const fn mailbox(self) -> Mailbox {
+    match self {
+      Self::Trash => Mailbox::Trash,
+      Self::Spam => Mailbox::Spam,
+    }
+  }
+}
+
+/// Gmail groups mail into these categories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MailCategory {
+  /// Orders and receipts.
+  Purchases,
+  /// Social network messages.
+  Social,
+  /// Notices and confirmations.
+  Updates,
+  /// Discussions and mailing lists.
+  Forums,
+  /// Offers and newsletters.
+  Promotions,
+}
+
 /// Which threads a mail list holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mailbox {
@@ -1405,6 +1439,20 @@ pub enum Mailbox {
   Sent,
   /// Every thread but spam and trash.
   All,
+  /// Threads set aside until later.
+  Snoozed,
+  /// Threads Gmail marks important.
+  Important,
+  /// Threads waiting for a scheduled send.
+  Scheduled,
+  /// Threads with an unsent draft.
+  Drafts,
+  /// Threads in Spam.
+  Spam,
+  /// Threads in Trash.
+  Trash,
+  /// Threads Gmail groups under a category.
+  Category(MailCategory),
   /// Threads that carry one of the user's labels, by `MailLabel::id`.
   Label(String),
   /// Threads that match a Gmail search, written as in Gmail's search box.
@@ -1826,6 +1874,8 @@ pub enum Event {
   /// The user's labels, by name: sent with the first inbox and whenever a label or its unread count changes.
   /// Replaces what came before.
   MailLabels(Arc<Vec<MailLabel>>),
+  /// Unread threads by built-in folder. A missing folder has no count in Gmail's answer.
+  MailFolderUnread(Arc<Vec<(Mailbox, u32)>>),
   /// An event's notification time came, while `Command::WatchEvents` is on.
   EventReminder {
     /// The event.
@@ -2222,11 +2272,17 @@ pub enum Command {
     /// Out of the inbox, or back into it.
     archive: bool,
   },
-  /// Moves a thread to Gmail's Trash, as Gmail's Delete does: it leaves every list, and Gmail deletes it for good 30
-  /// days later. Answers `Event::MailWritten`.
+  /// Moves a thread to Gmail's Trash. Gmail deletes it for good 30 days later. Answers `Event::MailWritten`.
   TrashMail {
     /// The thread.
     thread: String,
+  },
+  /// Moves a thread out of Trash or Spam into the inbox. Answers `Event::MailWritten`.
+  RestoreMail {
+    /// The thread.
+    thread: String,
+    /// The folder to remove from every message.
+    from: RestoreFrom,
   },
   /// Sends an answer into a thread, from the signed-in address. Answers `Event::MailWritten`, and
   /// `Event::MailMessages` with the thread once it is sent.

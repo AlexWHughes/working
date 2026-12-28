@@ -101,6 +101,13 @@ pub const fn mailbox_kind(mailbox: &Mailbox) -> &'static str {
     Mailbox::Starred => "starred",
     Mailbox::Sent => "sent",
     Mailbox::All => "all",
+    Mailbox::Snoozed => "snoozed",
+    Mailbox::Important => "important",
+    Mailbox::Scheduled => "scheduled",
+    Mailbox::Drafts => "drafts",
+    Mailbox::Spam => "spam",
+    Mailbox::Trash => "trash",
+    Mailbox::Category(_) => "category",
     Mailbox::Label(_) => "label",
     Mailbox::Search(_) => "search",
   }
@@ -196,6 +203,9 @@ mod tests {
   fn new_mail_goes_on_top_of_a_loaded_inbox_only() {
     let mut lists = MailLists::default();
     assert!(!lists.incoming(thread("t9")));
+    lists.answered(Mailbox::Spam, threads(&["s1"]), false);
+    lists.answered(Mailbox::Trash, threads(&["k1"]), false);
+    lists.answered(Mailbox::Category(gchat_core::MailCategory::Updates), threads(&["u1"]), false);
     lists.answered(Mailbox::Inbox, threads(&["t1", "t9"]), false);
     assert!(lists.incoming(thread("t9")));
     let ids: Vec<&str> = lists
@@ -206,6 +216,27 @@ mod tests {
       .map(|t| t.id.as_str())
       .collect();
     assert_eq!(ids, ["t9", "t1"]);
+    assert_eq!(lists.get(&Mailbox::Spam).unwrap().threads, threads(&["s1"]));
+    assert_eq!(lists.get(&Mailbox::Trash).unwrap().threads, threads(&["k1"]));
+    let updates = Mailbox::Category(gchat_core::MailCategory::Updates);
+    assert_eq!(lists.get(&updates).unwrap().threads, threads(&["u1"]));
+  }
+
+  #[test]
+  fn folder_answers_replace_only_the_lists_touched_by_a_write() {
+    let mut lists = MailLists::default();
+    let social = Mailbox::Category(gchat_core::MailCategory::Social);
+    let updates = Mailbox::Category(gchat_core::MailCategory::Updates);
+    lists.answered(social.clone(), threads(&["s1"]), false);
+    lists.answered(updates.clone(), threads(&["u1"]), true);
+    lists.answered(Mailbox::Trash, threads(&["k1"]), false);
+    lists.answered(social.clone(), threads(&[]), false);
+    lists.answered(Mailbox::Trash, threads(&["s1", "k1"]), false);
+    assert!(lists.get(&social).unwrap().threads.is_empty());
+    assert!(!lists.needs_asking(&social));
+    assert_eq!(lists.get(&Mailbox::Trash).unwrap().threads, threads(&["s1", "k1"]));
+    assert_eq!(lists.get(&updates).unwrap().threads, threads(&["u1"]));
+    assert!(lists.ask(&updates, true));
   }
 
   #[test]

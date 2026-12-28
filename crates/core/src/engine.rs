@@ -39,8 +39,8 @@ use crate::model::{
   Attachment, AttachmentKind, CardAction, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope, Event,
   EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
   MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
-  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, SignOutReason,
-  Snippet, UnreadKinds, User, toggle_reaction,
+  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, RestoreFrom, Rsvp, SearchHit, Shortcut,
+  SignOutReason, Snippet, UnreadKinds, User, toggle_reaction,
 };
 use crate::proto;
 
@@ -652,6 +652,7 @@ async fn wait_for_session(
           Command::MarkMail { .. }
           | Command::ArchiveMail { .. }
           | Command::TrashMail { .. }
+          | Command::RestoreMail { .. }
           | Command::ReplyMail { .. }
           | Command::ComposeMail { .. } => {
             let _ = events.send(Event::MailWritten(Err(tr!("auth.first_sign_in").into())));
@@ -2176,6 +2177,7 @@ impl Engine {
       Command::MarkMail { thread, read } => self.write_mail(MailChange::Mark { thread, read }),
       Command::ArchiveMail { thread, archive } => self.write_mail(MailChange::Archive { thread, archive }),
       Command::TrashMail { thread } => self.write_mail(MailChange::Trash { thread }),
+      Command::RestoreMail { thread, from } => self.write_mail(MailChange::Restore { thread, from }),
       Command::ReplyMail(reply) => self.write_mail(MailChange::Reply(reply)),
       Command::ComposeMail(compose) => self.write_mail(MailChange::Compose {
         compose,
@@ -3714,6 +3716,8 @@ struct MailHeld {
   unread: Option<u32>,
   /// The user's labels as last told.
   labels: Option<Vec<MailLabel>>,
+  /// The unread counts Gmail reports for built-in folders.
+  folder_unread: Arc<Vec<(Mailbox, u32)>>,
   /// What counts as new mail.
   arrivals: crate::mail::Arrivals,
   /// The watch's last read failed: a failure is told once until a read works again.
@@ -3731,6 +3735,57 @@ struct MailHeld {
   drafts: HashMap<String, crate::mail::Draft>,
 }
 
+impl MailHeld {
+  /// Only ordinary lists establish that a thread can move into the inbox, Starred or a label. Searches can
+  /// include Spam and Trash.
+  fn ordinary_thread(&self, id: &str) -> Option<MailThread> {
+    self
+      .lists
+      .iter()
+      .filter(|(mailbox, _)| !matches!(mailbox, Mailbox::Spam | Mailbox::Trash | Mailbox::Search(_)))
+      .flat_map(|(_, list)| &list.threads)
+      .find(|thread| thread.id == id)
+      .cloned()
+  }
+
+  /// Moves a known thread back into ordinary mail. The undo records every changed list, including the source.
+  fn restore(&mut self, id: &str, from: RestoreFrom, undo: &mut MailUndo) {
+    let source = from.mailbox();
+    let Some(list) = self.lists.get_mut(&source) else {
+      return;
+    };
+    let Some(place) = list.threads.iter().position(|thread| thread.id == id) else {
+      return;
+    };
+    let thread = list.threads.remove(place);
+    if thread.unread {
+      shift_folder(&mut self.folder_unread, &source, false);
+    }
+    let memberships = list.restore_lists.get(id).cloned().unwrap_or_default();
+    for (mailbox, list) in &mut self.lists {
+      let belongs = match mailbox {
+        Mailbox::Inbox | Mailbox::All => true,
+        Mailbox::Starred => thread.starred,
+        _ => memberships.contains(mailbox),
+      };
+      if !belongs || list.threads.iter().any(|item| item.id == id) {
+        continue;
+      }
+      let index = list.threads.partition_point(|other| other.time >= thread.time);
+      list.threads.insert(index, thread.clone());
+      undo.added.push((mailbox.clone(), id.to_string()));
+      if thread.unread {
+        match mailbox {
+          Mailbox::Inbox => self.unread = self.unread.map(|count| count.saturating_add(1)),
+          Mailbox::Label(label) => shift_label(&mut self.labels, label, true),
+          _ => shift_folder(&mut self.folder_unread, mailbox, true),
+        }
+      }
+    }
+    undo.removed.push((source, place, thread));
+  }
+}
+
 /// A change to Gmail the user asked for.
 enum MailChange {
   Mark {
@@ -3744,6 +3799,10 @@ enum MailChange {
   /// Move a thread to Trash.
   Trash {
     thread: String,
+  },
+  Restore {
+    thread: String,
+    from: RestoreFrom,
   },
   Reply(Box<MailReply>),
   /// A new email, in the thread `thread` the engine minted for it.
@@ -3826,6 +3885,7 @@ struct MailUndo {
   open: Option<(String, Vec<MailMessage>)>,
   unread: Option<u32>,
   labels: Option<Vec<MailLabel>>,
+  folder_unread: Arc<Vec<(Mailbox, u32)>>,
 }
 
 /// What a mail write answers under `WORKING_READONLY=1`.
@@ -3838,6 +3898,18 @@ const OWN_REPLY_MARGIN: Micros = 60_000_000;
 /// Until when a thread the user just wrote into is theirs, not new mail.
 fn own_until() -> Micros {
   now_micros().saturating_add(OWN_REPLY_MARGIN)
+}
+
+/// Moves a built-in folder's count only when Gmail gave one.
+fn shift_folder(counts: &mut Arc<Vec<(Mailbox, u32)>>, mailbox: &Mailbox, more: bool) {
+  if let Some(index) = counts.iter().position(|(folder, _)| folder == mailbox) {
+    let count = &mut Arc::make_mut(counts)[index].1;
+    *count = if more {
+      count.saturating_add(1)
+    } else {
+      count.saturating_sub(1)
+    };
+  }
 }
 
 /// One more or one fewer unread thread on the label `id`.
@@ -3875,6 +3947,8 @@ fn insert_by_time(list: &mut MailList, thread: MailThread) -> bool {
 struct MailList {
   /// Newest first.
   threads: Vec<MailThread>,
+  /// Labels on threads in Trash or Spam that determine which held lists regain them.
+  restore_lists: HashMap<String, Vec<Mailbox>>,
   /// Pages read: the index of the next older page.
   pages: u32,
   /// Gmail has older threads than these.
@@ -4050,13 +4124,37 @@ impl Engine {
     if read == MailRead::Watched {
       held.watch_failed = false;
     }
-    held.changes.apply(&mut fresh, *mailbox == Mailbox::Inbox, requested);
-    let crate::mail::ThreadPage { threads, more, inbox_unread, labels } = fresh;
+    let previous = held
+      .lists
+      .get(mailbox)
+      .filter(|_| page == 0)
+      .map_or(&[][..], |list| list.threads.as_slice());
+    held.changes.apply(&mut fresh, mailbox, requested, previous);
+    let crate::mail::ThreadPage {
+      threads,
+      more,
+      inbox_unread,
+      labels,
+      folder_unread,
+      restore_lists,
+    } = fresh;
+    if let Some(counts) = folder_unread.filter(|counts| counts != held.folder_unread.as_ref()) {
+      held.folder_unread = Arc::new(counts);
+      self.emit(Event::MailFolderUnread(held.folder_unread.clone()));
+    }
     if let Some(labels) = labels {
       self.take_mail_labels(held, labels);
     }
     let list = held.lists.entry(mailbox.clone()).or_default();
     let changed = list.take(page, threads, more, read);
+    if matches!(mailbox, Mailbox::Spam | Mailbox::Trash) {
+      if page == 0 {
+        list
+          .restore_lists
+          .retain(|id, _| list.threads.iter().any(|thread| &thread.id == id));
+      }
+      list.restore_lists.extend(restore_lists);
+    }
     if read == MailRead::Asked || changed {
       self.emit(Event::MailThreads {
         mailbox: mailbox.clone(),
@@ -4123,7 +4221,7 @@ impl Engine {
     }
   }
 
-  /// `MarkMail`, `ArchiveMail`, `TrashMail`, `ReplyMail`, `ComposeMail`: shows the change at once and queues it for
+  /// Shows a mail write at once and queues it for
   /// `mail_writer`. A refusal is queued too, so every `MailWritten` comes in the order of its command.
   fn write_mail(self: &Arc<Self>, change: MailChange) {
     let job = self.mail_job(change, None).unwrap_or_else(MailJob::Refused);
@@ -4211,6 +4309,11 @@ impl Engine {
   /// An agent moves a thread to Gmail's Trash, as `Command::TrashMail` does.
   pub(crate) async fn agent_trash(&self, thread: String) -> Result<(), String> {
     self.agent_mail_write(MailChange::Trash { thread }).await
+  }
+
+  /// An agent moves a thread out of Trash or Spam into the inbox.
+  pub(crate) async fn agent_restore(&self, thread: String, from: RestoreFrom) -> Result<(), String> {
+    self.agent_mail_write(MailChange::Restore { thread, from }).await
   }
 
   /// An agent marks a thread read or unread.
@@ -4402,6 +4505,7 @@ impl Engine {
         MailChange::Mark { thread, read } => self.mail.mark(thread, *read).await,
         MailChange::Archive { thread, archive } => self.mail.archive(thread, *archive).await,
         MailChange::Trash { thread } => self.mail.trash(thread).await,
+        MailChange::Restore { thread, from } => self.mail.restore(thread, *from).await,
         MailChange::Reply(reply) => self.mail.reply(reply).await,
         MailChange::Compose { compose, thread } => self.mail.compose(compose, thread).await.map(|mine| to_me = mine),
         MailChange::Forward { forward, thread } => self.mail.forward(forward, thread).await.map(|mine| to_me = mine),
@@ -4433,6 +4537,7 @@ impl Engine {
       MailChange::Mark { thread, .. }
       | MailChange::Archive { thread, .. }
       | MailChange::Trash { thread }
+      | MailChange::Restore { thread, .. }
       | MailChange::Compose { thread, .. }
       | MailChange::Forward { thread, .. }
       | MailChange::Star { thread, .. }
@@ -4447,6 +4552,15 @@ impl Engine {
       Ok(()) => {
         self.mail_lock().changes.written(&thread);
         self.mail_written(answer, Ok(()));
+        if matches!(
+          change,
+          MailChange::Draft { .. }
+            | MailChange::UpdateDraft { .. }
+            | MailChange::DiscardDraft { .. }
+            | MailChange::SendDraft { .. }
+        ) {
+          self.read_held_lists(generation, vec![Mailbox::Drafts]).await;
+        }
         match change {
           MailChange::Reply(_) => self.open_mail(thread).await,
           MailChange::SendDraft { .. } if sent_reply => self.open_mail(thread).await,
@@ -4467,13 +4581,28 @@ impl Engine {
             self.show_composed(generation, to_me).await;
           },
           MailChange::Star { .. } => self.read_held_lists(generation, vec![Mailbox::Starred]).await,
-          // The inbox read again for Gmail's counts, and every search held: one of the Trash, or of every mailbox,
-          // shows the thread again.
+          // Searches and memberships not established by the held summaries follow Gmail's answer.
+          MailChange::Restore { from, .. } => {
+            let lists = {
+              let held = self.mail_lock();
+              held
+                .lists
+                .keys()
+                .filter(|mailbox| !matches!(mailbox, Mailbox::Spam | Mailbox::Trash) || **mailbox == from.mailbox())
+                .cloned()
+                .collect()
+            };
+            self.read_held_lists(generation, lists).await;
+          },
+          // Gmail decides which searches include Trash and supplies the updated counts.
           MailChange::Trash { .. } => {
             let lists = {
               let held = self.mail_lock();
-              let searches = held.lists.keys().filter(|mailbox| matches!(mailbox, Mailbox::Search(_)));
-              std::iter::once(Mailbox::Inbox).chain(searches.cloned()).collect()
+              let lists = held
+                .lists
+                .keys()
+                .filter(|mailbox| matches!(mailbox, Mailbox::Trash | Mailbox::Search(_)));
+              std::iter::once(Mailbox::Inbox).chain(lists.cloned()).collect()
             };
             self.read_held_lists(generation, lists).await;
           },
@@ -4531,6 +4660,7 @@ impl Engine {
     let mut undo = MailUndo {
       unread: held.unread,
       labels: held.labels.clone(),
+      folder_unread: held.folder_unread.clone(),
       ..MailUndo::default()
     };
     match change {
@@ -4546,6 +4676,29 @@ impl Engine {
         held.changes.note_trashed(thread);
         self.trash_held(held, &mut undo, thread);
       },
+      MailChange::Restore { thread, from } => {
+        held.changes.note_restored(thread, *from);
+        held.arrivals.note_own(thread, own_until());
+        held.restore(thread, *from, &mut undo);
+        for mailbox in undo
+          .removed
+          .iter()
+          .map(|item| &item.0)
+          .chain(undo.added.iter().map(|item| &item.0))
+        {
+          self.emit_mail_list(mailbox, &held.lists[mailbox]);
+        }
+        if held.unread != undo.unread
+          && let Some(count) = held.unread
+        {
+          self.emit(Event::MailUnread(count));
+        }
+        if held.labels != undo.labels
+          && let Some(labels) = &held.labels
+        {
+          self.emit(Event::MailLabels(Arc::new(labels.clone())));
+        }
+      },
       MailChange::Star { thread, starred } => {
         held.changes.note_starred(thread, *starred);
         self.star_held(held, &mut undo, thread, *starred);
@@ -4559,8 +4712,11 @@ impl Engine {
       | MailChange::Draft { thread, .. }
       | MailChange::UpdateDraft { thread, .. }
       | MailChange::SendDraft { thread, .. } => held.arrivals.note_own(thread, own_until()),
-      // A discarded draft takes nothing away that was shown.
+      // The Drafts list follows Gmail after the write.
       MailChange::DiscardDraft { .. } => {},
+    }
+    if held.folder_unread != undo.folder_unread {
+      self.emit(Event::MailFolderUnread(held.folder_unread.clone()));
     }
     undo
   }
@@ -4568,12 +4724,7 @@ impl Engine {
   /// Shows a thread starred or not in every held list that has it, and puts it in or takes it out of the Starred list
   /// when that is held.
   fn star_held(&self, held: &mut MailHeld, undo: &mut MailUndo, thread_id: &str, starred: bool) {
-    let known = held
-      .lists
-      .values()
-      .flat_map(|list| &list.threads)
-      .find(|thread| thread.id == thread_id)
-      .cloned();
+    let known = held.ordinary_thread(thread_id);
     for (mailbox, list) in &mut held.lists {
       if *mailbox == Mailbox::Starred {
         continue;
@@ -4614,12 +4765,7 @@ impl Engine {
   /// unread count moves only where the held list says the thread was on it (taken off), or that it was not (put on,
   /// a list held whole); the read after the write brings the rest.
   fn label_held(&self, held: &mut MailHeld, undo: &mut MailUndo, thread_id: &str, add: &[String], remove: &[String]) {
-    let known = held
-      .lists
-      .values()
-      .flat_map(|list| &list.threads)
-      .find(|thread| thread.id == thread_id)
-      .cloned();
+    let known = held.ordinary_thread(thread_id);
     let changes = add.iter().map(|id| (id, true)).chain(remove.iter().map(|id| (id, false)));
     for (id, put) in changes {
       let mailbox = Mailbox::Label(id.clone());
@@ -4672,7 +4818,7 @@ impl Engine {
       match mailbox {
         Mailbox::Inbox => inbox_changed = true,
         Mailbox::Label(id) => shift_label(&mut held.labels, id, unread),
-        _ => {},
+        _ => shift_folder(&mut held.folder_unread, mailbox, unread),
       }
       self.emit_mail_list(mailbox, list);
     }
@@ -4701,12 +4847,7 @@ impl Engine {
   }
 
   fn archive_held(&self, held: &mut MailHeld, undo: &mut MailUndo, thread_id: &str, archive: bool) {
-    let known = held
-      .lists
-      .values()
-      .flat_map(|list| &list.threads)
-      .find(|thread| thread.id == thread_id)
-      .cloned();
+    let known = held.ordinary_thread(thread_id);
     let kept = held.archived.remove(thread_id);
     let Some(inbox) = held.lists.get_mut(&Mailbox::Inbox) else {
       return;
@@ -4735,11 +4876,14 @@ impl Engine {
     }
   }
 
-  /// Takes a trashed thread out of every held list, the inbox's unread count and the labels' with it.
+  /// Moves a thread from its held lists into Trash, along with its unread count.
   fn trash_held(&self, held: &mut MailHeld, undo: &mut MailUndo, thread_id: &str) {
     held.archived.remove(thread_id);
     let mut inbox_unread = false;
     for (mailbox, list) in &mut held.lists {
+      if *mailbox == Mailbox::Trash {
+        continue;
+      }
       let Some(place) = list.threads.iter().position(|thread| thread.id == thread_id) else {
         continue;
       };
@@ -4748,11 +4892,34 @@ impl Engine {
         match mailbox {
           Mailbox::Inbox => inbox_unread = true,
           Mailbox::Label(id) => shift_label(&mut held.labels, id, false),
-          _ => {},
+          _ => shift_folder(&mut held.folder_unread, mailbox, false),
         }
       }
       undo.removed.push((mailbox.clone(), place, thread));
       self.emit_mail_list(mailbox, list);
+    }
+    if let Some((_, _, thread)) = undo.removed.first() {
+      if thread.unread {
+        shift_folder(&mut held.folder_unread, &Mailbox::Trash, true);
+      }
+      if let Some(list) = held.lists.get_mut(&Mailbox::Trash)
+        && !list.threads.iter().any(|item| item.id == thread_id)
+        && insert_by_time(list, thread.clone())
+      {
+        let memberships = undo
+          .removed
+          .iter()
+          .filter_map(|(mailbox, _, _)| match mailbox {
+            Mailbox::Inbox | Mailbox::All | Mailbox::Starred | Mailbox::Spam | Mailbox::Trash | Mailbox::Search(_) => {
+              None
+            },
+            _ => Some(mailbox.clone()),
+          })
+          .collect();
+        list.restore_lists.insert(thread_id.to_string(), memberships);
+        undo.added.push((Mailbox::Trash, thread_id.to_string()));
+        self.emit_mail_list(&Mailbox::Trash, list);
+      }
     }
     if inbox_unread {
       self.shift_unread(held, false);
@@ -4859,6 +5026,10 @@ impl Engine {
       if let Some(labels) = &held.labels {
         self.emit(Event::MailLabels(Arc::new(labels.clone())));
       }
+    }
+    if held.folder_unread != undo.folder_unread {
+      held.folder_unread = undo.folder_unread;
+      self.emit(Event::MailFolderUnread(held.folder_unread.clone()));
     }
   }
 
@@ -5771,6 +5942,53 @@ mod tests {
       session_failure(anyhow::Error::msg(diagnostic.clone())),
       SignOutReason::Unavailable(diagnostic)
     );
+  }
+
+  #[test]
+  fn restoring_unread_mail_updates_known_lists_and_records_the_inverse() {
+    use crate::model::{MailThread, Mailbox, RestoreFrom};
+
+    for from in [RestoreFrom::Trash, RestoreFrom::Spam] {
+      let mut held = super::MailHeld {
+        unread: Some(2),
+        folder_unread: std::sync::Arc::new(vec![(from.mailbox(), 1), (Mailbox::Important, 4)]),
+        ..Default::default()
+      };
+      let thread = MailThread {
+        id: "thread-f:1".into(),
+        subject: String::new(),
+        snippet: String::new(),
+        senders: Vec::new(),
+        time: 20,
+        messages: 1,
+        unread: true,
+        starred: true,
+        attachments: false,
+      };
+      let source = held.lists.entry(from.mailbox()).or_default();
+      source.threads.push(thread.clone());
+      source.restore_lists.insert(thread.id.clone(), vec![Mailbox::Important]);
+      for mailbox in [
+        Mailbox::Inbox,
+        Mailbox::All,
+        Mailbox::Starred,
+        Mailbox::Important,
+        Mailbox::Sent,
+      ] {
+        held.lists.insert(mailbox, MailList::default());
+      }
+      let mut undo = super::MailUndo::default();
+      held.restore(&thread.id, from, &mut undo);
+      assert_eq!(held.lists[&from.mailbox()].threads, Vec::<MailThread>::new());
+      assert_eq!(held.unread, Some(3));
+      assert_eq!(*held.folder_unread, [(from.mailbox(), 0), (Mailbox::Important, 5)]);
+      for mailbox in [Mailbox::Inbox, Mailbox::All, Mailbox::Starred, Mailbox::Important] {
+        assert_eq!(held.lists[&mailbox].threads, std::slice::from_ref(&thread));
+        assert!(undo.added.contains(&(mailbox, thread.id.clone())));
+      }
+      assert_eq!(held.lists[&Mailbox::Sent].threads, Vec::<MailThread>::new());
+      assert_eq!(undo.removed, [(from.mailbox(), 0, thread)]);
+    }
   }
 
   /// Every `LoadMail` reads a page or is answered at once with what is held, a second `more` while one is on its way

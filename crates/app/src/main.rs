@@ -90,6 +90,7 @@ mod listen_dialog;
 mod mail;
 mod mail_body;
 mod mail_compose;
+mod mail_folders;
 mod mail_labels;
 mod mail_lists;
 mod mail_logic;

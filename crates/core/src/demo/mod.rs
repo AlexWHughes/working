@@ -414,6 +414,7 @@ impl Demo {
       Command::MarkMail { thread, read } => self.write_mail(|mail| mail.mark(&thread, read)),
       Command::ArchiveMail { thread, archive } => self.write_mail(|mail| mail.archive(&thread, archive)),
       Command::TrashMail { thread } => self.write_mail(|mail| mail.trash(&thread)),
+      Command::RestoreMail { thread, from } => self.write_mail(|mail| mail.restore(&thread, from)),
       Command::ReplyMail(reply) => self.reply_mail(&reply),
       Command::ComposeMail(compose) => self.compose_mail(&compose),
       Command::SetTyping { .. } | Command::SetPresence(_) => {},
@@ -477,6 +478,7 @@ impl Demo {
     if *mailbox == Mailbox::Inbox && self.mail.watch() {
       self.emit(Event::MailUnread(self.mail.unread()));
       self.emit(Event::MailLabels(Arc::new(self.mail.labels())));
+      self.emit(Event::MailFolderUnread(Arc::new(self.mail.folder_unread())));
       let (new, reply) = self.mail.signatures();
       self.emit(Event::MailSignatures { new, reply });
       self.schedule(MAIL_ARRIVES, Action::MailArrives);
@@ -533,9 +535,14 @@ impl Demo {
     {
       self.emit(Event::MailLabels(Arc::new(labels)));
     }
+    if after.folder_unread != before.folder_unread
+      && let Some(counts) = after.folder_unread
+    {
+      self.emit(Event::MailFolderUnread(Arc::new(counts)));
+    }
   }
 
-  /// `Command::MarkMail`, `ArchiveMail`, and `TrashMail`: the change, what it touched, then `MailWritten`.
+  /// A mark, archive, move to Trash or restore: the change, what it touched, then `MailWritten`.
   fn write_mail(&mut self, write: impl FnOnce(&mut mail::DemoMail) -> bool) {
     let before = self.mail.snapshot();
     if write(&mut self.mail) {
