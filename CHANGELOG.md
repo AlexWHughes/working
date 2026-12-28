@@ -2,6 +2,16 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.31.0 - 2026-12-28
+
+- **More Gmail folders in Mail.** A new More menu beside Labels opens Snoozed, Important, Scheduled, Drafts, Spam, Trash, and Gmail's categories: Purchases, Social, Updates, Forums, and Promotions. Folders with unread mail show a count.
+- **Bring mail back from Trash and Spam.** Open a thread in Trash and choose Move to inbox, or open one in Spam and choose Not spam. The next thread opens, as it does after Move to Trash.
+- Agents connected to Working can list the same folders and move threads out of Trash and Spam when mail writes are allowed.
+- **Buttons stay where you click.** In Mail, the buttons above a thread keep their place whatever the subject's length, the Undo notice after archiving no longer covers a row's buttons, and errors while sending appear beside Send instead of pushing it down.
+- In a call, muting no longer shifts the control bar, and people waiting to join keep their order while you admit them.
+- In New chat and Add people, a person you pick stays in the list with a check mark, so the next click lands on the person you meant.
+- Dialogs and buttons across Chat, Calendar, and Settings keep their size while they save, copy, or show an error.
+
 ## 0.30.0 - 2026-12-25
 
 - **Use Working in English or Brazilian Portuguese.** Working follows your system language by default. To switch, open Settings > Appearance > Language, choose a language, then restart Working. Your messages, email subjects, and event titles stay as written.
