@@ -111,6 +111,7 @@ mod rewrite;
 mod root;
 #[cfg(target_os = "macos")]
 mod screen;
+mod search_logic;
 mod section_dialog;
 mod section_logic;
 mod selectable;

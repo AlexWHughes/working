@@ -427,7 +427,7 @@ impl RootView {
           let text = search.read(cx).value().to_string();
           this.store.update(cx, |store, cx| store.set_query(text, cx));
         },
-        // Typing filters conversation names; Enter searches messages.
+        // Typing filters conversation names and searches messages once it pauses; Enter searches them at once.
         InputEvent::PressEnter { .. } => this.store.update(cx, super::store::Store::run_search),
         _ => {},
       }),

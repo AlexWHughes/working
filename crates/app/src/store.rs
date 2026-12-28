@@ -15,6 +15,7 @@ use crate::conversation::ConversationView;
 use crate::drafts;
 use crate::images::Images;
 use crate::mail_lists::{MailLists, mailbox_kind};
+use crate::search_logic::{SEARCH_DELAY, searches_itself};
 use crate::section_logic::{self, sidebar_order};
 use crate::settings::{Features, Layout, ListWindow, Settings, Sort};
 
@@ -723,10 +724,13 @@ pub struct Store {
   /// The message the user is forwarding, held for the conversation it goes to (`forward`).
   pub forwarding: Option<Forwarding>,
   pub query: String,
-  /// The message search started by Enter in the search field, shown under the conversation matches.
+  /// The message search of the search field, shown under the conversation matches: started once typing pauses
+  /// (`queue_search`) or by Enter (`run_search`).
   pub search: Option<Search>,
+  /// Sends `search` to the core once typing pauses.
+  search_wait: Option<Task<()>>,
   /// The conversation the search field looks in (`search_in`), shown as a chip before its text. While it is set,
-  /// typing filters no conversation names: Enter searches that conversation's messages.
+  /// typing filters no conversation names: it searches that conversation's messages.
   pub search_scope: Option<GroupId>,
   /// What the Mentions or Starred view shows.
   pub shortcut: Option<ShortcutList>,
@@ -852,6 +856,7 @@ impl Store {
       mail: MailData::default(),
       drafts: drafts::Shared::default(),
       drafts_save: None,
+      search_wait: None,
     }
   }
 
@@ -1835,15 +1840,53 @@ impl Store {
       return;
     }
     self.query = query;
-    // Editing the text goes back to filtering names; Enter searches messages again.
+    // Editing the text drops the search of the old one and starts one for the new.
     if self.search.as_ref().is_some_and(|search| search.query != self.query.trim()) {
       self.search = None;
     }
     self.query_changed(cx);
+    self.queue_search(cx);
+  }
+
+  /// Searches messages for the typed text once typing pauses, where the results show (`searches_itself`).
+  fn queue_search(&mut self, cx: &mut Context<Self>) {
+    if self.search.is_some() {
+      return;
+    }
+    self.search_wait = None;
+    let query = self.query.trim().to_string();
+    if !searches_itself(&query, self.view == View::Home, self.search_scope.is_some()) {
+      return;
+    }
+    self.search = Some(Search {
+      query,
+      group: self.search_scope.clone(),
+      hits: None,
+    });
+    if self.view != View::Home {
+      self.go_home(cx);
+    }
+    self.search_wait = Some(cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(SEARCH_DELAY).await;
+      this.update(cx, |this, _| this.send_search()).ok();
+    }));
+    cx.notify();
+  }
+
+  /// Asks the core for the hits of the search under way.
+  fn send_search(&self) {
+    if let Some(search) = &self.search
+      && search.hits.is_none()
+    {
+      self.core.send(Command::Search {
+        query: search.query.clone(),
+        group: search.group.clone(),
+      });
+    }
   }
 
   /// The lists follow the search text and its scope. Layouts with a list beside the conversation filter it in place;
-  /// the others filter Home. A search in one conversation stays where it is until Enter.
+  /// the others filter Home. A search in one conversation stays where it is until its messages are searched.
   fn query_changed(&mut self, cx: &mut Context<Self>) {
     self.rebuild_lists();
     if self.search_scope.is_none()
@@ -1870,6 +1913,7 @@ impl Store {
       field.update(cx, |state, cx| state.focus(window, cx));
     }
     self.rebuild_lists();
+    self.queue_search(cx);
     cx.notify();
   }
 
@@ -1882,6 +1926,7 @@ impl Store {
       self.search = None;
     }
     self.query_changed(cx);
+    self.queue_search(cx);
     true
   }
 
@@ -2689,18 +2734,22 @@ impl Store {
     });
   }
 
-  /// Searches messages for the text in the search field.
+  /// Searches messages for the text in the search field at once. A search still waiting for its hits is asked again.
   pub fn run_search(&mut self, cx: &mut Context<Self>) {
     let query = self.query.trim().to_string();
     if query.is_empty() {
       return;
     }
     let group = self.search_scope.clone();
-    self.core.send(Command::Search {
-      query: query.clone(),
-      group: group.clone(),
-    });
-    self.search = Some(Search { query, group, hits: None });
+    if !self
+      .search
+      .as_ref()
+      .is_some_and(|search| search.answered_by(&query, group.as_ref()))
+    {
+      self.search = Some(Search { query, group, hits: None });
+    }
+    self.search_wait = None;
+    self.send_search();
     if self.view != View::Home {
       self.go_home(cx);
     }

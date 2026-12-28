@@ -65,6 +65,12 @@ Where unread shows per filter:
   - Messages, Rail, Home: by recency.
 - The sidebar keeps rows past a section's Show all cut that show as unread or are open (`store::sidebar_rows`).
 
+## Chat search
+
+- Typing in the top bar's field filters conversation names at once and searches messages once it pauses (`Store::queue_search`, `search_logic::searches_itself`). Enter searches them at once.
+- Beside a conversation list with a conversation open, typing only filters that list; Enter opens the message results.
+- Home lists the first `search_logic::NAME_MATCHES` conversation matches above the message hits, with a row to show the rest, and a line saying messages are being searched or none matched (`search_logic::Rows`).
+
 ## Scroll to the asked view
 
 - Each list scrolls to the row of the view asked for, whatever asked, also when it is already on screen. `Store::view_asks` counts every `open`, `go_home`, `open_*`.
