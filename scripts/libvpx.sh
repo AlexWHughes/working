@@ -1,31 +1,22 @@
 #!/usr/bin/env bash
-# Builds libvpx (the VP8 and VP9 codec of a call's shared screen) as a static library for one macOS target, into
-# target/libvpx/<target>, and prints the variables a cargo build takes it through:
+# Builds libvpx (the VP8 and VP9 codec of a call's shared screen) as a static library for Apple silicon
+# and prints the variables a cargo build takes it through:
 #
-#   eval "$(./scripts/libvpx.sh aarch64-apple-darwin)"
+#   eval "$(./scripts/libvpx.sh)"
 #   cargo build --release -p working --target aarch64-apple-darwin
 #
-# Release builds use this (.github/workflows/publish.yml) instead of Homebrew's libvpx, which exists only for the
-# runner's own architecture and is built for the runner's macOS rather than the oldest one the app runs on. Local
-# builds and the gate take Homebrew's (`brew install libvpx`).
-#
-# Needs nasm for x86_64 (`brew install nasm`).
+# Homebrew's libvpx targets the runner's macOS. Local builds and the gate use it, but releases need macOS 13.
 set -euo pipefail
 
 version="1.17.0"
 sha256="1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a"
 
-target="${1:?usage: libvpx.sh <aarch64-apple-darwin|x86_64-apple-darwin>}"
 # The oldest macOS the app runs on (LSMinimumSystemVersion); darwin22 is its name in libvpx's targets.
 oldest="13.0"
-case "$target" in
-  aarch64-apple-darwin) platform="arm64-darwin22-gcc" ;;
-  x86_64-apple-darwin) platform="x86_64-darwin22-gcc" ;;
-  *) echo "libvpx.sh: no libvpx build for $target" >&2; exit 1 ;;
-esac
+platform="arm64-darwin22-gcc"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-prefix="$root/target/libvpx/$target"
+prefix="$root/target/libvpx/aarch64-apple-darwin"
 stamp="$prefix/.built-$version"
 
 if [[ ! -f "$stamp" ]]; then

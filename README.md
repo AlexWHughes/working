@@ -115,7 +115,7 @@ Download a build from the [Releases](https://github.com/felipefdl/working/releas
 
 | System | Install |
 |---|---|
-| macOS 13 or newer | `brew install --cask felipefdl/tap/working`, or the `.dmg` |
+| macOS 13 or newer on Apple silicon | `brew install --cask felipefdl/tap/working`, or the `_arm64.dmg` |
 | Linux | The `.AppImage` for your architecture: `chmod +x`, then run it |
 | Windows | The `-setup.exe` for your architecture |
 

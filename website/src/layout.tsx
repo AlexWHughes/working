@@ -36,7 +36,7 @@ const app = {
     "A native desktop app for Google Chat, Gmail, Google Calendar, and Google Meet on macOS, Linux, and Windows, written in Rust. Free and open source.",
   url: absolute("/"),
   applicationCategory: "CommunicationApplication",
-  operatingSystem: "macOS 13 or newer, Linux, Windows",
+  operatingSystem: "macOS 13 or newer on Apple silicon, Linux, Windows",
   softwareVersion: site.version,
   downloadUrl: site.releases,
   license: site.license,

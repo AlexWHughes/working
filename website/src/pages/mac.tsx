@@ -9,7 +9,7 @@ function Mac(): VNode {
     <Article
       crumb="Mac"
       title="Working for Mac"
-      lede="Google Chat, Gmail, Calendar, and Meet in one native app for macOS 13 or later. Install with Homebrew or download the universal disk image."
+      lede="Google Chat, Gmail, Calendar, and Meet in one native app. Working runs on Macs with Apple silicon and macOS 13 or later."
       actions={<Download>Download for Mac</Download>}
       preview={
         <Screenshot
@@ -29,11 +29,10 @@ function Mac(): VNode {
       ]}
     >
       <section id="install">
-        <h2>Install on Apple silicon or Intel</h2>
+        <h2>Install on Apple silicon</h2>
         <p>
-          The same signed and notarized app runs on both. Download the{" "}
-          <a href={site.releases}>disk image</a> ending in <code>_universal.dmg</code>, open it, and
-          drag Working into Applications.
+          Download the signed and notarized <a href={site.releases}>disk image</a> ending in{" "}
+          <code>_arm64.dmg</code>, open it, and drag Working into Applications.
         </p>
         <p>Or run this command in Terminal if you use Homebrew:</p>
         <Code>{site.brew}</Code>
@@ -94,6 +93,6 @@ export const mac: Page = {
   crumb: "Mac",
   title: "Google Chat and Gmail for Mac | Working for macOS",
   description:
-    "Install Working on macOS 13 or later with Homebrew or a universal disk image. Get Google Chat, Gmail, Calendar, and Meet calls in a native Mac app.",
+    "Get Google Chat, Gmail, Calendar, and Meet on a Mac with Apple silicon and macOS 13 or later. Install Working with Homebrew or download the disk image.",
   body: Mac,
 };

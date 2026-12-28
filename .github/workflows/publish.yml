@@ -14,65 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # macOS: each architecture builds on its own runner at the same time; the release job joins them.
-  build:
-    strategy:
-      fail-fast: true
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+  macos:
+    # Xcode 26+ compiles the Icon Composer document (logo/Working.icon).
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
 
       - uses: swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
           # A failed or cancelled release still keeps the compiled dependencies for the next one.
           cache-on-failure: true
 
-      # crates/core/build.rs compiles proto/googlechat.proto with prost-build, which needs protoc; BoringSSL (wreq)
-      # builds with CMake; libvpx's x86_64 assembly needs NASM.
-      - name: Install protoc, CMake, and NASM
-        run: brew install protobuf cmake nasm
+      # prost-build needs protoc, and BoringSSL (wreq) builds with CMake.
+      - name: Install protoc and CMake
+        run: brew install protobuf cmake
 
-      # WORKING_UPDATES turns the self-updater on; only release builds have it. libvpx, the codec of a call's shared
-      # screen, is built for this target and macOS 13 and linked in (scripts/libvpx.sh): Homebrew's is the
-      # runner's architecture and the runner's macOS only.
+      # Build before importing the signing credentials. Homebrew's libvpx targets the runner's macOS, not macOS 13.
       - name: Build
         env:
           WORKING_UPDATES: "1"
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          vpx="$(./scripts/libvpx.sh ${{ matrix.target }})"
+          vpx="$(./scripts/libvpx.sh)"
           eval "$vpx"
-          cargo build --release --locked -p working --target ${{ matrix.target }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: working-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/working
-          if-no-files-found: error
-          retention-days: 1
-
-  release:
-    needs: build
-    # Xcode 26+ compiles the Icon Composer document (logo/Working.icon).
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: working-*-apple-darwin
-          path: target/bin
-
-      - uses: dtolnay/rust-toolchain@1.100.1
+          cargo build --release --locked -p working --target aarch64-apple-darwin
 
       - name: Cache cargo-packager
         id: cache-packager
@@ -140,16 +110,14 @@ jobs:
           printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$key_path"
           echo "APPLE_API_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
 
-      - name: Join, sign, and notarize
+      - name: Bundle, sign, and notarize
         env:
-          WORKING_ARM64_BINARY: target/bin/working-aarch64-apple-darwin/working
-          WORKING_X86_64_BINARY: target/bin/working-x86_64-apple-darwin/working
           WORKING_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.PACKAGER_SIGN_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/release.sh
+        run: ./scripts/release.sh target/aarch64-apple-darwin/release/working
 
       - uses: actions/upload-artifact@v7
         with:
@@ -292,7 +260,7 @@ jobs:
   # Notes, the release, and its files are made on Linux, apart from the signing keychain. A stable tag is published
   # as the latest release; a tag with a "-" (v0.0.7-rc1) stays a draft prerelease to test by hand.
   publish:
-    needs: [release, linux, windows]
+    needs: [macos, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -349,10 +317,9 @@ jobs:
           version = os.environ["VERSION"]
           repo = os.environ["GITHUB_REPOSITORY"]
           dist = Path("dist")
-          # cargo-packager-updater keys are {os}-{arch}; the universal macOS bundle serves both Mac architectures.
+          # cargo-packager-updater looks up the running app's {os}-{arch} key.
           files = {
-              "macos-aarch64": (f"Working_{version}_universal.app.tar.gz", "app"),
-              "macos-x86_64": (f"Working_{version}_universal.app.tar.gz", "app"),
+              "macos-aarch64": (f"Working_{version}_arm64.app.tar.gz", "app"),
               "linux-x86_64": (f"Working_{version}_x86_64.AppImage", "appimage"),
               "linux-aarch64": (f"Working_{version}_aarch64.AppImage", "appimage"),
               "windows-x86_64": (f"Working_{version}_x64-setup.exe", "nsis"),
