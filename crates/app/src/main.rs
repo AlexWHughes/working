@@ -89,6 +89,7 @@ mod link_prompt;
 mod listen_dialog;
 mod mail;
 mod mail_body;
+mod mail_colors;
 mod mail_compose;
 mod mail_folders;
 mod mail_labels;

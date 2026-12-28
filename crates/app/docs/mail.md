@@ -11,6 +11,7 @@
 | `mail_selection.rs` | the list's selection, one thread or several |
 | `mail_body.rs` | per-email webview; `impl MailView` with `set_covered`, `apply_cover` |
 | `mail_page.rs` | the HTML page served to the webview |
+| `mail_colors.rs` | colors an email set for white, remapped on a dark page |
 | `mail_labels.rs` | label browser |
 | `mail_folders.rs` | More, built-in folders, and the controls, popovers and keyboard navigation shared with Labels |
 
@@ -32,6 +33,7 @@
 - The toolbar shows New email, the Inbox / Starred / Sent / All mail switcher, More and Labels. Picking a mailbox, folder, label or search closes the open thread.
 - Audio plays in the email. Other files open through `viewer::open_attachment`. Both read the attachment through the core.
 - The signed-in user's address reads "You" in the list (`mail_logic::senders_line`) and as their name in a card.
+- A Gmail follow-up nudge is not an email: the core leaves its placeholder out of the thread's senders, count, and reading pane.
 
 ## Feature on / off
 
@@ -76,6 +78,7 @@
 - Page:
   - Content-Security-Policy runs nothing of the email's (no scripts, frames, forms); only inline styles and images pass.
   - Theme background, text, and link colors by default.
+  - On a dark page, colors the email set for white are remapped (`mail_colors::for_dark_page`): dark text, fills, and borders lighten, light backgrounds darken, hue kept. A light page leaves the email as written.
   - Remote images rewritten to `/image?u=…`, fetched by the app through `Core::fetch`.
 - Links leave for the browser (navigation and new-window handlers; `webview::is_under` matches the page's own address per OS).
 - `mail_page::SCRIPT` reports the email's height (the card sizes to it), the wheel (the reading pane scrolls), and Escape. An email wider than its card is scaled down to it, and the reported height is the scaled one.
@@ -84,7 +87,7 @@
 
 ## Background switch
 
-- An email card with HTML carries a background switch (`Contrast` icon in its head, accent while on). Reason: emails set their own text colors expecting white, so some are unreadable on a dark theme.
+- An email card with HTML carries a background switch (`Contrast` icon in its head, accent while on). Dark pages remap authored colors; the switch still shows the email on the other background when the original colors are wanted.
 - A click toggles `Settings::mail_other_background`, which applies to every email.
 - While on, `MailView::sync_bodies` builds every page with `mail_page::Colors::other` of the current theme (light page under a dark theme and vice versa), and `mail_body::other_background` frames each page in that color.
 - Colors other than the ones pages were made with rebuild them all, so a click or a theme change re-renders every email shown.
