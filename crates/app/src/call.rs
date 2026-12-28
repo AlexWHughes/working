@@ -38,7 +38,7 @@ use crate::theme::{
   self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_XS, GREEN, HANGUP, MUTED, OFF_BG,
   RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT, Tone, WHITE, rgb,
 };
-use crate::ui::{Icon, avatar, icon, switch};
+use crate::ui::{Icon, avatar, icon, steady_label, switch};
 use crate::util;
 
 /// How long a closing call window waits for the call to say it is over before it goes anyway.
@@ -1759,8 +1759,9 @@ impl CallView {
   /// The microphone button: neutral while on, red-tinted while off. While the microphone is on it carries a small
   /// voice meter, which shows that sound is going out.
   fn mic(state: CallState) -> Stateful<Div> {
+    let width = px(76.);
     if !state.mic {
-      return Self::control("mic", Icon::MicOff, OFF_BG);
+      return Self::control("mic", Icon::MicOff, OFF_BG).w(width);
     }
     let bar = |reach: f32| {
       div()
@@ -1769,7 +1770,7 @@ impl CallView {
         .rounded_full()
         .bg(rgb(if state.voice > 0 { GREEN } else { MUTED }))
     };
-    Self::control("mic", Icon::Mic, FIELD).w(px(76.)).gap_2().child(
+    Self::control("mic", Icon::Mic, FIELD).w(width).gap_2().child(
       h_flex()
         .h(px(18.))
         .gap(px(2.))
@@ -2048,9 +2049,9 @@ impl Render for CallView {
         .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
         .child(icon(Icon::Copy, 13., TEXT))
         .child(if self.copied {
-          tr!("call.copied")
+          steady_label(tr!("call.copied"), tr!("call.copy_link"))
         } else {
-          tr!("call.copy_link")
+          steady_label(tr!("call.copy_link"), tr!("call.copied"))
         }),
     );
 

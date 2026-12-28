@@ -776,7 +776,8 @@ impl CalendarView {
         v_flex()
           .items_center()
           .child(mini_header.w(px(MINI_CELL * 7.)))
-          .child(self.mini_month(month, 0, None, cx)),
+          // Reserve the weekday heading and six weeks so the calendar lists stay put.
+          .child(self.mini_month(month, 0, None, cx).h(px(MINI_CELL * 7.)).flex_shrink_0()),
       )
       .when(!mine.is_empty(), |panel| {
         panel.child(Self::calendar_list(tr!("calendar.my_calendars"), &mine, &hidden))

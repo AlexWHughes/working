@@ -15,6 +15,7 @@ use crate::theme::{
 use crate::ui::{Icon, icon, plain_button, primary_button};
 
 const WIDTH: f32 = 400.0;
+const HINT_LINE_HEIGHT: f32 = 18.;
 
 pub enum ListenEvent {
   Close,
@@ -109,6 +110,8 @@ impl ListenDialog {
       )
       .child(
         div()
+          .h(px(2. * HINT_LINE_HEIGHT))
+          .line_height(px(HINT_LINE_HEIGHT))
           .text_size(FONT_SM)
           .text_color(rgb(if valid { MUTED } else { RED }))
           .child(if valid { hint } else { invalid }),

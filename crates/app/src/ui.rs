@@ -1,6 +1,7 @@
 //! Shared small widgets: avatars, icons, switches, and the marks of a conversation row.
 
 use gchat_core::{Group, GroupKind, PersonStatus};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -103,8 +104,17 @@ pub enum Icon {
   Star,
   Calendar,
   Mail,
+  Inbox,
+  ShieldCheck,
   Paperclip,
   Tag,
+  Folder,
+  ArrowBigRight,
+  MailClock,
+  OctagonAlert,
+  ShoppingBag,
+  Info,
+  MessagesSquare,
   Archive,
   /// A circle half filled: the other background for an email.
   Contrast,
@@ -145,6 +155,29 @@ macro_rules! lucide {
 impl Icon {
   const fn svg(self) -> &'static [u8] {
     match self {
+      Self::Inbox => lucide!(
+        r#"<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>"#
+      ),
+      Self::ShieldCheck => lucide!(
+        r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#
+      ),
+      Self::Folder => lucide!(
+        r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
+      ),
+      Self::ArrowBigRight => lucide!(r#"<path d="M6 9h6V5l7 7-7 7v-4H6V9z"/>"#),
+      Self::MailClock => lucide!(
+        r#"<path d="M17 15.5v1.7l1 .625"/><path d="m22 7-2.244 1.43"/><path d="M22 9.516V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4.512"/><path d="M9.62 11.848 2 7"/><circle cx="17" cy="17" r="5"/>"#
+      ),
+      Self::OctagonAlert => lucide!(
+        r#"<path d="M12 16h.01"/><path d="M12 8v4"/><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"/>"#
+      ),
+      Self::ShoppingBag => lucide!(
+        r#"<path d="M16 10a4 4 0 0 1-8 0"/><path d="M3.103 6.034h17.794"/><path d="M3.4 5.467a2 2 0 0 0-.4 1.2V20a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.667a2 2 0 0 0-.4-1.2l-2-2.667A2 2 0 0 0 17 2H7a2 2 0 0 0-1.6.8z"/>"#
+      ),
+      Self::Info => lucide!(r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#),
+      Self::MessagesSquare => lucide!(
+        r#"<path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/>"#
+      ),
       Self::ArrowLeft => lucide!(r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#),
       Self::ChevronDown => lucide!(r#"<path d="m6 9 6 6 6-6"/>"#),
       Self::ChevronRight => lucide!(r#"<path d="m9 18 6-6-6-6"/>"#),
@@ -382,8 +415,17 @@ pub fn switch(on: bool, height: f32) -> Div {
     .child(div().size(px(height * 0.75)).rounded_full().bg(rgb(WHITE)))
 }
 
+/// A label that changes with state ("Send", "Sending…") at the width of its widest wording, so the button around it
+/// and the controls beside that button keep their place. `shown` is drawn; `other` only holds its width.
+pub fn steady_label(shown: impl Into<SharedString>, other: impl Into<SharedString>) -> Div {
+  v_flex()
+    .items_center()
+    .child(shown.into())
+    .child(div().h_0().overflow_hidden().invisible().child(other.into()))
+}
+
 /// A dialog footer's plain button, such as Cancel or Close. The caller adds what a click does.
-pub fn plain_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub fn plain_button(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
   div()
     .id(id)
     .h(px(32.))
@@ -395,12 +437,12 @@ pub fn plain_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
     .text_color(rgb(TEXT))
     .cursor_pointer()
     .hover(|style| style.bg(rgb(ROW_HOVER)))
-    .child(label.into())
+    .child(label)
 }
 
 /// A dialog footer's accent button, the one that does what the dialog is for. While it cannot act it is dimmed: the
 /// caller adds a click only while `enabled`.
-pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
+pub fn primary_button(id: impl Into<ElementId>, label: impl IntoElement, enabled: bool) -> Stateful<Div> {
   div()
     .id(id)
     .h(px(32.))
@@ -414,7 +456,7 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
     .text_color(rgb(BG))
     .when(!enabled, |button| button.opacity(0.6))
     .when(enabled, |button| button.cursor_pointer().hover(|style| style.opacity(0.9)))
-    .child(label.into())
+    .child(label)
 }
 
 /// An unread count on an accent pill, `99+` past 99, as the Rail's buttons carry it over their glyph. The caller

@@ -613,7 +613,7 @@ impl MeetView {
 }
 
 /// A button filled with the accent color: an icon, then a label.
-pub(crate) fn solid_button(id: &'static str, glyph: Icon, label: &'static str, enabled: bool) -> Stateful<Div> {
+pub(crate) fn solid_button(id: &'static str, glyph: Icon, label: impl IntoElement, enabled: bool) -> Stateful<Div> {
   h_flex()
     .id(id)
     .h(px(32.))

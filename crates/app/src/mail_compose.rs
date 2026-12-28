@@ -69,7 +69,7 @@ impl MailView {
       }
       return;
     }
-    self.close_labels(window, cx);
+    self.close_menu(window, cx);
     if self.store.read(cx).mail.open.is_some() {
       self.close_thread(window, cx);
     }
@@ -413,23 +413,14 @@ impl MailView {
     } else {
       header.child(title).child(close)
     };
-    let send = solid_button(
-      "mail-compose-send",
-      Icon::Mail,
-      if sending {
-        tr!("mail.sending")
-      } else {
-        tr!("common.send")
-      },
-      ready,
-    )
-    .tooltip({
-      let tip = format!("{} ({})", tr!("common.send"), keys::text("secondary-enter"));
-      move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
-    })
-    .when(ready, |button| {
-      button.on_click(cx.listener(|this, _, window, cx| this.send_compose(window, cx)))
-    });
+    let send = solid_button("mail-compose-send", Icon::Mail, crate::mail_write::send_label(sending), ready)
+      .tooltip({
+        let tip = format!("{} ({})", tr!("common.send"), keys::text("secondary-enter"));
+        move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+      })
+      .when(ready, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.send_compose(window, cx)))
+      });
     v_flex()
       .id("mail-compose")
       .size_full()
@@ -454,24 +445,11 @@ impl MailView {
             )
             .child(self.compose_body(sending, cx))
             .children(signature)
-            .children(
-              store
-                .mail
-                .send_error
-                .clone()
-                .map(|error| div().text_size(FONT_SM).text_color(rgb(RED)).child(error)),
-            )
-            .children(self.rewrite_status(cx))
             .child(
               h_flex()
                 .gap_2()
-                .justify_end()
                 .items_center()
-                .children(
-                  blocker
-                    .filter(|_| !sending)
-                    .map(|reason| div().flex_1().min_w_0().text_size(FONT_SM).text_color(rgb(RED)).child(reason)),
-                )
+                .child(self.send_status(blocker.filter(|_| !sending), cx))
                 .child(
                   pill("mail-compose-discard")
                     .child(tr!("mail.discard"))

@@ -23,7 +23,7 @@ use crate::theme::{
   ACCENT, ACCENT_BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_SM, RED,
   ROW_HOVER, TEXT, control_fill, rgb,
 };
-use crate::ui::{Icon, avatar, group_avatar, icon, plain_button, primary_button, switch};
+use crate::ui::{Icon, avatar, group_avatar, icon, plain_button, primary_button, steady_label, switch};
 
 /// The smallest and the largest the panel gets as the window's size changes (`modal_size`).
 const SIZE: (Size<f32>, Size<f32>) = (Size { width: 420.0, height: 420.0 }, Size { width: 560.0, height: 720.0 });
@@ -417,9 +417,9 @@ impl ConversationInfo {
           )
           .when(info.can_add, |line| {
             let label = if adding {
-              tr!("details.adding")
+              steady_label(tr!("details.adding"), tr!("common.add"))
             } else {
-              tr!("common.add")
+              steady_label(tr!("common.add"), tr!("details.adding"))
             };
             line.child(primary_button("info-add", label, !adding).when(!adding, |button| {
               button.on_click(cx.listener(move |this, _, window, cx| this.add_people(&add_info, window, cx)))
@@ -656,16 +656,8 @@ impl ConversationInfo {
         ))
         .child(
           h_flex().justify_end().child(
-            primary_button(
-              "info-save",
-              if saving {
-                tr!("details.saving")
-              } else {
-                tr!("common.save")
-              },
-              enabled,
-            )
-            .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+            primary_button("info-save", save_label(saving), enabled)
+              .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
           ),
         );
     } else {
@@ -740,18 +732,18 @@ impl ConversationInfo {
       ))
       .child(
         h_flex().justify_end().child(
-          primary_button(
-            "info-rename",
-            if saving {
-              tr!("details.saving")
-            } else {
-              tr!("common.save")
-            },
-            enabled,
-          )
-          .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+          primary_button("info-rename", save_label(saving), enabled)
+            .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
         ),
       )
+  }
+}
+
+fn save_label(saving: bool) -> Div {
+  if saving {
+    steady_label(tr!("details.saving"), tr!("common.save"))
+  } else {
+    steady_label(tr!("common.save"), tr!("details.saving"))
   }
 }
 
@@ -871,10 +863,18 @@ impl Render for ConversationInfo {
               ),
           )
           .when(tabbed, |panel| panel.child(self.tabs(page, cx)))
-          .when_some(failed, |panel, failed| {
-            panel.child(div().mx_5().mb_2().text_size(FONT_SM).text_color(rgb(RED)).child(failed))
-          })
           .child(body)
+          .when_some(failed, |panel, failed| {
+            panel.child(
+              div()
+                .flex_shrink_0()
+                .mx_5()
+                .mb_2()
+                .text_size(FONT_SM)
+                .text_color(rgb(RED))
+                .child(failed),
+            )
+          })
           .focus_trap("conversation-info", &self.focus),
       );
     crate::ui::appear("info-in", surface).into_any_element()

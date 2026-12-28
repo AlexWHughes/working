@@ -31,7 +31,7 @@ use crate::theme::{
   ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, GREEN, MUTED, POPOVER, RADIUS_LG,
   RADIUS_MD, RADIUS_SM, RADIUS_XS, RED, ROW_HOVER, TEXT, THEMES, Tone, WHITE, control_fill, rgb,
 };
-use crate::ui::{Icon, icon, switch};
+use crate::ui::{Icon, icon, steady_label, switch};
 
 #[cfg(target_os = "macos")]
 pub const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
@@ -438,7 +438,7 @@ impl SettingsView {
   }
 
   /// A small button at the end of a row.
-  fn pill(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+  fn pill(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     div()
       .id(id)
       .px_3()
@@ -1439,9 +1439,9 @@ impl SettingsView {
             Self::pill(
               ("dnd-edit", ix),
               if editing {
-                tr!("common.done")
+                steady_label(tr!("common.done"), tr!("common.edit"))
               } else {
-                tr!("common.edit")
+                steady_label(tr!("common.edit"), tr!("common.done"))
               },
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1992,9 +1992,9 @@ impl SettingsView {
       Self::pill(
         id,
         if self.copied == Some(access) {
-          tr!("settings.copied")
+          steady_label(tr!("settings.copied"), label)
         } else {
-          label
+          steady_label(label, tr!("settings.copied"))
         },
       )
       .on_click(cx.listener(move |this, _, _, cx| this.copy(access, cx)))
